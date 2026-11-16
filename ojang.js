@@ -143,7 +143,7 @@ function ojHole() {
       <table class="card" style="margin-top:6px"><tr><th>이름</th><th>타수</th><th>보정</th><th>이번 홀</th><th>누적</th></tr>
       ${g.names.map((n, k) => `<tr><td>${esc(n)}</td><td>${h.s[k]}</td><td>${r.adj[k]}</td><td class="${ojCls(r.delta[k])}">${ojMoney(r.delta[k])}</td><td><b class="${ojCls(all.total[k])}">${ojMoney(all.total[k])}</b></td></tr>`).join('')}
       </table><p class="muted" style="margin:4px 0 0">단위: 원 (＋받음 / −냄)</p></div>`
-    : `<p class="muted">4명 타수를 모두 넣으면 자동 계산됩니다. 「−/＋」를 처음 누르면 파(${par})로 들어갑니다.</p>`;
+    : `<p class="muted">4명 타수를 모두 넣으면 자동 계산됩니다. 처음 ＋ 한 번 = 보기, − 한 번 = 버디, 파는 「빈칸 모두 파」.</p>`;
   ojRender(`${gameTabs('ojang')}<div class="row" style="flex-wrap:nowrap"><button data-g="go" data-d="-1" style="flex:0 0 44px">◀</button>
       <h3 style="margin:0;text-align:center">🎲 ${i + 1}번홀 · Par ${par}${tag ? `<br><small style="color:var(--warn)">${tag}</small>` : ''}</h3>
       <button data-g="go" data-d="1" style="flex:0 0 44px">▶</button></div>
@@ -185,7 +185,7 @@ box.addEventListener('click', e => {
   else if (a === 'tbl') ojTable(rd, course());
   else if (a === 'goHole') { ojCur = +t.dataset.i; ojHole(); }
   else if (a === 'go') { ojCur = (ojCur + +t.dataset.d + 18) % 18; ojHole(); }
-  else if (a === 's') { const k = +t.dataset.k; h.s[k] = h.s[k] ? Math.max(1, Math.min(15, h.s[k] + +t.dataset.d)) : par; save(); ojHole(); }
+  else if (a === 's') { const k = +t.dataset.k; h.s[k] = h.s[k] ? Math.max(1, Math.min(15, h.s[k] + +t.dataset.d)) : Math.max(1, par + +t.dataset.d); save(); ojHole(); }   // 첫 입력: ＋=보기, −=버디
   else if (a === 'near') { const k = +t.dataset.k; h.near = k < 0 ? null : k; save(); ojHole(); }
   else if (a === 'long') { const k = +t.dataset.k; h.long = k < 0 ? null : k; save(); ojHole(); }
   else if (a === 'forceHole') { g.force = g.force || {}; if (t.dataset.v === '1') g.force[ojCur] = true; else delete g.force[ojCur]; save(); ojHole(); }

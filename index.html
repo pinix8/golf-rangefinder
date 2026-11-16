@@ -104,6 +104,10 @@
   @media (max-width: 380px) { .counter button { min-width: 36px; padding: 4px 2px; } .counter b { min-width: 24px; font-size: 22px; } .counter span { font-size: 12px; padding-left: 2px; } }
   .counter b { font-size: 24px; min-width: 40px; text-align: center; }
   .score .counter b { cursor: pointer; text-decoration: underline dotted 1px; text-underline-offset: 5px; }   /* 누르면 직접 입력 화면 */
+  /* 타수는 파 기준(+1 보기, 파, −1 버디)으로 크게, 실제 타수는 아래 작게 */
+  #strokes { line-height: 1.05; }
+  #strokes small { display: block; font-size: 11px; font-weight: 400; color: var(--muted); white-space: nowrap; }
+  #strokes.empty { text-decoration: none; border: 1.5px dashed var(--accent); border-radius: 8px; padding: 2px 6px; color: var(--accent); }
   .counter button { touch-action: none; min-width: 50px; min-height: 46px; padding: 4px 8px; font-size: 22px; font-weight: 700; user-select: none; -webkit-user-select: none; }
 
   .sheet { position: fixed; inset: 0; z-index: 2000; background: rgba(0,0,0,.6); display: none; }
@@ -186,6 +190,10 @@
     <button id="shotBtn" class="primary">● 샷 위치 기록</button>
     <button id="undoBtn">↶ 취소</button>
   </div>
+  <div class="actions" id="penRow">
+    <button id="obBtn" style="color:#ffb3a8">🚫 OB</button>
+    <button id="hzBtn" style="color:#9fd4ff">💧 해저드</button>
+  </div>
 </div>
 
 <div class="sheet" id="sheet"><div class="box" id="sheetBox"></div></div>
@@ -198,7 +206,7 @@
 
 // ---------- 저장소 ----------
 const KEY = 'golfRangefinder.v1';
-const APP_VER = 'v51';   // sw.js CACHE 버전과 함께 올림 — 메뉴 하단에 표시(휴대폰에 새 버전이 받아졌는지 확인용)
+const APP_VER = 'v52';   // sw.js CACHE 버전과 함께 올림 — 메뉴 하단에 표시(휴대폰에 새 버전이 받아졌는지 확인용)
 const store = load();
 function load() {
   try {
@@ -213,6 +221,7 @@ function save() {
   if (store.round) {
     const j = JSON.stringify({ ...store.round, touched: 0 });
     if (j !== lastRoundJson) { store.round.touched = Date.now(); lastRoundJson = j; }
+    syncLive();
   } else lastRoundJson = null;
   try { localStorage.setItem(KEY, JSON.stringify(store)); } catch (e) { toast('저장 실패: 저장공간 확인'); }
 }
@@ -367,11 +376,11 @@ function render() {
   if (!c) {
     $('holeTitle').innerHTML = '<b>골프 거리측정</b><small>☰ 메뉴에서 코스를 선택하세요</small>';
     ['dPin', 'dF', 'dC', 'dB', 'dHole', 'dLast'].forEach(id => { $(id).textContent = '—'; });
-    $('strokes').textContent = 0; $('putts').textContent = 0; $('shotList').textContent = '';
+    paintStrokes(null); $('putts').textContent = 0; $('shotList').textContent = '';
     $('lastShot').style.display = 'none'; $('endBtn').style.display = 'none'; $('photoBtn').style.display = 'none'; $('holeDoneBtn').style.display = 'none'; $('panel').classList.remove('nogreen');
     return;
   }
-  $('strokes').textContent = r.strokes; $('putts').textContent = r.putts;   // 아래에서 오류가 나도 입력한 숫자는 보이게
+  paintStrokes(r, h.par); $('putts').textContent = r.putts;   // 아래에서 오류가 나도 입력한 숫자는 보이게
   $('endBtn').style.display = ''; $('photoBtn').style.display = '';
   try { renderHole($, c, h, r); } catch (e) { reportError(e); }
 }
@@ -389,7 +398,7 @@ function renderHole($, c, h, r) {
   $('panel').classList.toggle('noshot', !r.shots.length);
   const done = r.strokes > 0 && r.putts > 0, hb = $('holeDoneBtn'), hi = holeIdx();
   hb.style.display = done ? 'block' : 'none';
-  document.querySelector('#panel .actions').style.display = done ? 'none' : '';
+  document.querySelectorAll('#panel .actions').forEach(el => { el.style.display = done ? 'none' : ''; });
   if (done) hb.innerHTML = hi < 17 ? `✅ ${hi + 1}번홀 끝 · ${r.strokes}타 ${scoreName(r.strokes, h.par)} — <b>${hi + 2}번홀로 ▶</b>` : `🏁 18번홀 끝 · ${r.strokes}타 — <b>라운드 끝내기</b>`;
   $('pinLbl').textContent = `핀까지 (${unitLbl()}) · ${pinName(r.pin, r.pinLR)}`;
   document.querySelectorAll('[data-pin]').forEach(b => b.classList.toggle('on', +b.dataset.pin === r.pin && +b.dataset.lr === (r.pinLR || 0)));
@@ -400,16 +409,19 @@ function renderHole($, c, h, r) {
   $('dHole').textContent = pin && teeP ? fmt(haversine(teeP, pin)) + unitLbl()
     : card ? `${fmt(card.m)}${unitLbl()} (${card.tee}티 카드)` : pin && me ? '티에서 「티샷 위치」' : '—';
   $('dLast').textContent = me && shots.length ? fmt(haversine(shots[shots.length - 1].p, me)) + unitLbl() : '—';
-  const n = shots.length - 1;
-  if (n >= 1) {
-    const flown = haversine(shots[n - 1].p, shots[n].p), left = pin ? haversine(shots[n].p, pin) : null;
-    const acc = Math.round(Math.hypot(shots[n - 1].acc || 0, shots[n].acc || 0));
-    $('lastShot').innerHTML = `${n}샷 <b>${fmt(flown)}${unitLbl()}</b> 날아감${left != null ? ` · 핀까지 남은 <b>${fmt(left)}${unitLbl()}</b>` : ''}`
-      + (acc ? ` <span class="muted">±${acc}m</span>` : '');
+  const n = shots.length - 1, nums = shotNums(shots), lastS = shots[n], next = shotsStrokes(shots) + 1;
+  if (n >= 1 || repCount(lastS)) {
+    const left = pin ? haversine(lastS.p, pin) : null, leftTxt = left != null ? ` · 핀까지 남은 <b>${fmt(left)}${unitLbl()}</b>` : '';
+    if (repCount(lastS)) $('lastShot').innerHTML = `<span style="color:#ff9d8a">${repText(lastS)}</span> · 같은 자리에서 <b>${next}타째</b>${leftTxt}`;
+    else if (lastS.pen) $('lastShot').innerHTML = `<span style="color:#ff9d8a">${PEN_NAME[lastS.pen.kind]} +${lastS.pen.add}벌타</span> · ${esc(lastS.pen.label)}에서 <b>${next}타째</b>${leftTxt}`;
+    else {
+      const flown = haversine(shots[n - 1].p, lastS.p), acc = Math.round(Math.hypot(shots[n - 1].acc || 0, lastS.acc || 0));
+      $('lastShot').innerHTML = `${nums[n]}샷 <b>${fmt(flown)}${unitLbl()}</b> 날아감${leftTxt}` + (acc ? ` <span class="muted">±${acc}m</span>` : '');
+    }
     $('lastShot').style.display = 'block';
   } else $('lastShot').style.display = 'none';
   $('shotList').textContent = shotSummary(shots, pin);
-  $('strokes').textContent = r.strokes;
+  paintStrokes(r, h.par);
   $('strokesLbl').textContent = r.manual || shots.length < 2 ? '타수' : '타수(샷)';
   $('putts').textContent = r.putts;
   checkOnGreen(g, r);
@@ -479,17 +491,34 @@ function autoHoleCheck() {
 }
 // 타수 자동 계산: 기록한 샷 위치 수(티 제외) + 퍼트. 타수를 직접 누르면 수동 모드
 function autoStrokes(r) {
-  if (r.manual || r.shots.length < 2) return;
-  r.strokes = (r.shots.length - 1) + r.putts;
+  if (r.manual || shotsStrokes(r.shots) < 1) return;
+  r.strokes = shotsStrokes(r.shots) + r.putts;
 }
+// ---------- 벌타(OB·해저드) ----------
+// shots[k].pen = { kind: 'ob'|'hz', add, label } — 공을 옮겨서 친 곳(OB티·드롭). 그 앞 구간은 「벌타 샷」(친 타 1 + add 벌타)
+// shots[k].rep = ['ob'|'hz', …] — 그 자리에서 다시 친 횟수(한 번에 친 타 1 + 벌타 1)
+const PEN_NAME = { ob: 'OB', hz: '해저드' };
+const repCount = s => s && s.rep ? s.rep.length : 0;
+function shotNums(shots) {   // k번째 위치에 공이 놓일 때까지 친 타수(벌타 포함)
+  const out = []; let c = 0;
+  shots.forEach((s, k) => { if (k) c += 1 + 2 * repCount(shots[k - 1]); if (s.pen) c += s.pen.add; out.push(c); });
+  return out;
+}
+function shotsStrokes(shots) { if (!shots || !shots.length) return 0; const n = shotNums(shots); return n[n.length - 1] + 2 * repCount(shots[shots.length - 1]); }
+const penaltyOf = shots => (shots || []).reduce((a, s) => a + (s.pen ? s.pen.add : 0) + repCount(s), 0);
+// 위치 이름(티·n샷·OB티…)과 그 위치로 들어온 구간 글자(거리 또는 「OB」)
+function shotLabel(shots, k, nums) { const s = shots[k]; return !k ? '티' : s.pen ? s.pen.label : `${(nums || shotNums(shots))[k]}샷`; }
+function legText(shots, k) { const s = shots[k]; return s.pen ? `${PEN_NAME[s.pen.kind]} +${s.pen.add}` : `${fmt(haversine(shots[k - 1].p, s.p))}${unitLbl()}`; }
+const repText = s => repCount(s) ? s.rep.map(k => PEN_NAME[k]).join('·') + ` 재타 +${repCount(s)}` : '';
 function pinName(v, lr) { return (v === 0 ? '앞핀' : v === 50 ? '중핀' : v === 100 ? '뒤핀' : `핀 ${v}%`) + (lr < 0 ? ' 좌측' : lr > 0 ? ' 우측' : ''); }
 function shotSummary(shots, pin) {
   if (!shots.length) return '티잉그라운드에서 「티샷 위치」를 누르세요';
-  const parts = [];
+  const parts = [], nums = shotNums(shots);
+  if (repCount(shots[0])) parts.push(`티샷 ${repText(shots[0])}`);
   for (let i = 1; i < shots.length; i++) {
-    const d = haversine(shots[i - 1].p, shots[i].p);
     const rem = pin ? ` (남은 ${fmt(haversine(shots[i].p, pin))})` : '';
-    parts.push(`${i}샷 ${fmt(d)}${unitLbl()}${rem}`);
+    parts.push(shots[i].pen ? `${legText(shots, i)} → ${shots[i].pen.label}` : `${nums[i]}샷 ${legText(shots, i)}${rem}`);
+    if (repCount(shots[i])) parts.push(repText(shots[i]));
   }
   const total = haversine(shots[0].p, shots[shots.length - 1].p);
   return parts.length ? parts.join(' → ') + ` · 티~현재볼 ${fmt(total)}${unitLbl()}` : '티 위치 기록됨 — 볼에 도착하면 「샷 위치 기록」';
@@ -522,10 +551,11 @@ function drawHole(g, pin, shots) {
   if (pin) L.marker(pin, { icon: L.divIcon({ html: '<div style="font-size:26px;transform:translate(-4px,-22px)">🚩</div>', className: '' }) }).addTo(layers);
   if (!shots.length) return;
   L.polyline(shots.map(s => s.p), { color: '#ffffff', weight: 3, dashArray: '6 6' }).addTo(layers);
+  const nums = shotNums(shots);
   shots.forEach((s, i) => {
     const left = pin ? ` · 남은 ${fmt(haversine(s.p, pin))}${unitLbl()}` : '';
-    const label = i ? `${i}샷 ${fmt(haversine(shots[i - 1].p, s.p))}${unitLbl()}${left}` : `티${pin ? ` · 핀까지 ${fmt(haversine(s.p, pin))}${unitLbl()}` : ''}`;
-    L.circleMarker(s.p, { radius: 6, color: '#fff', weight: 2, fillColor: i ? '#e64' : '#3c3', fillOpacity: 1 })
+    const label = (i ? `${shotLabel(shots, i, nums)} ${legText(shots, i)}${left}` : `티${pin ? ` · 핀까지 ${fmt(haversine(s.p, pin))}${unitLbl()}` : ''}`) + (repCount(s) ? ` · ${repText(s)}` : '');
+    L.circleMarker(s.p, { radius: 6, color: '#fff', weight: 2, fillColor: s.pen ? '#e33' : i ? '#e64' : '#3c3', fillOpacity: 1 })
       .bindTooltip(label, { permanent: true, direction: i % 2 ? 'left' : 'right', className: 'lbl-tip shot-tip', offset: [i % 2 ? -8 : 8, 0] }).addTo(layers);
   });
 }
@@ -539,7 +569,7 @@ function showHoleTrack(hi, i) {
   review = { hi, i };
   closeSheet(); drawLayers();
   fitTrack([...rec.shots.map(s => s.p), ...(pin ? [pin] : [])]);
-  const legs = rec.shots.slice(1).map((s, k) => `${k + 1}샷 <b>${fmt(haversine(rec.shots[k].p, s.p))}</b>`).join(' → ');
+  const legs = rec.shots.slice(1).map((s, k) => `${shotLabel(rec.shots, k + 1)} <b>${legText(rec.shots, k + 1)}</b>${repCount(s) ? ` (${repText(s)})` : ''}`).join(' → ');
   const diff = rec.strokes ? rec.strokes - c.holes[i].par : null;
   let p = document.getElementById('reviewBar');
   if (!p) { p = document.createElement('div'); p.id = 'reviewBar'; document.body.appendChild(p); }
@@ -572,6 +602,13 @@ function drawLayers() {
   const pin = pinPoint();
   const shots = holeRec().shots;
   drawHole(h.green, pin, shots);
+  const gr = setup === 'c' ? greenGuide() : null;
+  if (gr) {   // 그린 찾기 원: 티에서 스코어카드 거리 — 이 원 위(근처)에 있는 그린이 이 홀 그린
+    L.circle(gr.ref, { radius: gr.m, color: '#ffd84d', weight: 16, opacity: 0.22, fill: false, interactive: false }).addTo(layers);
+    L.circle(gr.ref, { radius: gr.m, color: '#ffd84d', weight: 2.5, dashArray: '8 6', fill: false, interactive: false }).addTo(layers);
+    L.circleMarker(gr.ref, { radius: 5, color: '#000', weight: 1, fillColor: '#ffd84d', fillOpacity: 1, interactive: false })
+      .bindTooltip(`${gr.from} → 노란 원 = ${gr.label} ${fmt(gr.m)}${unitLbl()}`, { permanent: true, direction: 'top', className: 'lbl-tip', offset: [0, -6] }).addTo(layers);
+  }
   if (measure) {
     const ref = me || (shots.length ? shots[shots.length - 1].p : null);
     const lines = [];
@@ -587,7 +624,7 @@ function drawLayers() {
 function setupViewBox() {
   const h = holeDef(), r = holeRec(); if (!h || !r) return null;
   const start = h.tee || (r.shots[0] && r.shots[0].p) || me; if (!start) return null;
-  const len = h.par === 3 ? 190 : h.par >= 5 ? 520 : 400;
+  const gr = greenGuide(), len = gr ? gr.m * 1.12 : h.par === 3 ? 190 : h.par >= 5 ? 520 : 400;   // 노란 원(카드 거리)이 화면에 다 들어오게
   const last = r.shots.length >= 2 ? r.shots[r.shots.length - 1].p : null;
   let ctr = start, rad = len;
   if (last && haversine(start, last) > 30) { ctr = lerp(start, last, Math.min(1.6, len * 0.55 / haversine(start, last))); rad = len * 0.6; }
@@ -624,20 +661,46 @@ function enterSetup(key) {
   setup = key || 'c';
   showBanner();
   if (greenSetupWide()) setupView();
+  drawLayers();
 }
 function showBanner() {
   const el = document.getElementById('banner');
   if (!setup) { el.style.display = 'none'; return; }
   el.style.display = 'block';
   // 작게(지도 가운데 그린을 가리지 않게): 안내 한 줄 + 버튼 한 줄
-  el.innerHTML = `<div>${holeIdx() + 1}번홀 <b>${SETUP_NAME[setup]}</b> 탭${greenSetupWide() ? ' <span style="opacity:.8">· 그린을 찾아 탭하면 확대</span>' : ''}</div>
+  el.innerHTML = `<div>${holeIdx() + 1}번홀 <b>${SETUP_NAME[setup]}</b> 탭${setup === 'c' && greenGuide() ? ' <span style="opacity:.85">· <b style="color:#ffd84d">노란 원</b> 위에 있는 그린</span>' : greenSetupWide() ? ' <span style="opacity:.8">· 그린을 찾아 탭하면 확대</span>' : ''}</div>
     <div class="chips">
       ${['c', 'f', 'b', 'tee'].map(k => `<button data-setup="${k}" class="${k === setup ? 'on' : ''}">${SETUP_SHORT[k]}</button>`).join('')}
       <button data-setup="here">📍여기</button>
       <button data-setup="done" class="primary">완료</button>
     </div>`;
 }
+// 그린 찾기 기준: 등록된 티 → 이 홀 티샷 위치 → 지금 위치(골프장 안일 때). 거리: 고른 티의 스코어카드 거리, 없으면 파로 어림
+function greenGuide() {
+  const h = holeDef(), r = holeRec(); if (!h) return null;
+  const tee = h.tee || (r && r.shots[0] && r.shots[0].p), ctr = course() && course().center;
+  const ref = tee || (me && (!ctr || haversine(me, ctr) < 2500) ? me : null); if (!ref) return null;
+  const card = holeCardLen(course(), holeIdx());
+  const m = card ? card.m : h.par === 3 ? 150 : h.par >= 5 ? 470 : 340;
+  return { ref, m, card: !!card, from: tee ? '티' : '지금 위치', label: card ? `${card.tee}티 카드` : `Par ${h.par} 보통 거리` };
+}
+// 다른 홀 그린을 찍는 실수 막기: 기준점에서 거리가 카드 거리와 많이 다르면 한 번 더 확인
+function greenPointOk(key, p) {
+  const h = holeDef();
+  if (key === 'c') {
+    const gr = greenGuide(); if (!gr) return true;
+    const d = haversine(gr.ref, p), tol = gr.card ? Math.max(35, gr.m * 0.18) : gr.m * 0.45;
+    if (Math.abs(d - gr.m) <= tol) return true;
+    return confirm(`찍은 곳은 ${gr.from}에서 ${fmt(d)}${unitLbl()}입니다.\n${holeIdx() + 1}번홀(Par ${h.par}) ${gr.label}는 ${fmt(gr.m)}${unitLbl()}라 ${fmt(Math.abs(d - gr.m))}${unitLbl()} 차이 — 다른 홀 그린일 수 있습니다.\n\n그래도 여기를 ${holeIdx() + 1}번홀 그린 중앙으로 등록할까요?`);
+  }
+  if ((key === 'f' || key === 'b') && h.green && h.green.c) {
+    const d = haversine(h.green.c, p);
+    if (d > 45) return confirm(`그린 중앙에서 ${fmt(d)}${unitLbl()} 떨어진 곳입니다 (보통 그린 반지름은 10~25m).\n그래도 그린 ${key === 'f' ? '앞' : '뒤'}으로 등록할까요?`);
+  }
+  return true;
+}
 function setPoint(key, p) {
+  if (!greenPointOk(key, p)) { toast('등록 안 함 — 노란 원 근처의 그린을 다시 탭하세요', 3000); return; }
   const h = holeDef();
   const first = key === 'c' && !(h.green && h.green.c);
   if (key === 'tee') h.tee = p;
@@ -651,9 +714,9 @@ function setPoint(key, p) {
 }
 document.getElementById('banner').addEventListener('click', e => {
   const k = e.target.dataset && e.target.dataset.setup; if (!k) return;
-  if (k === 'done') { setup = null; showBanner(); fitHole(); return; }
+  if (k === 'done') { setup = null; showBanner(); fitHole(); drawLayers(); return; }
   if (k === 'here') { if (me) setPoint(setup, me.slice()); else toast('GPS 신호 대기 중'); return; }
-  setup = k; showBanner();
+  setup = k; showBanner(); drawLayers();
 });
 map.on('click', e => {
   const p = [e.latlng.lat, e.latlng.lng];
@@ -693,15 +756,57 @@ document.getElementById('shotBtn').addEventListener('click', async () => {
   r.shots.push({ p: s.p, acc: s.acc, t: Date.now() });
   autoStrokes(r); save(); render();
   const pin = pinPoint(), g = holeDef().green;
-  toast(`${r.shots.length - 1}샷 ${fmt(haversine(prev, s.p))}${unitLbl()} 날아감` + (pin ? ` · 핀까지 남은 ${fmt(haversine(s.p, pin))}${unitLbl()}` : ''), 3500);
+  toast(`${shotNums(r.shots)[r.shots.length - 1]}샷 ${fmt(haversine(prev, s.p))}${unitLbl()} 날아감` + (pin ? ` · 핀까지 남은 ${fmt(haversine(s.p, pin))}${unitLbl()}` : ''), 3500);
   // 온그린 지점을 기록하면 티부터 그린까지 날아온 궤적 전체를 지도에 맞춰 보여 줌
   if (g && g.c && haversine(s.p, g.c) <= greenRadius(g)) fitTrack([...r.shots.map(x => x.p), ...(pin ? [pin] : [])]);
 });
 document.getElementById('undoBtn').addEventListener('click', () => {
   const r = holeRec(); if (!r || !r.shots.length) return;
-  if (!confirm('마지막 샷 위치 기록을 취소할까요?')) return;
-  r.shots.pop(); autoStrokes(r); save(); render();
+  const last = r.shots[r.shots.length - 1];
+  if (repCount(last)) {   // 제자리 재타 기록이 마지막이면 그것부터 취소
+    if (!confirm(`마지막 ${PEN_NAME[last.rep[last.rep.length - 1]]} 재타 기록을 취소할까요?`)) return;
+    last.rep.pop(); if (!last.rep.length) delete last.rep;
+  } else {
+    if (!confirm(last.pen ? `${last.pen.label}(${PEN_NAME[last.pen.kind]}) 기록을 취소할까요?` : '마지막 샷 위치 기록을 취소할까요?')) return;
+    r.shots.pop();
+  }
+  autoStrokes(r); save(); render();
 });
+// OB·해저드: 공을 잃은 곳에서 「제자리에서 다시」(친 타 1 + 1벌타, 위치 그대로) 또는 「OB티·드롭」(지금 선 곳을 기록, 그 앞 구간이 벌타 샷)
+function penSheet(kind) {
+  if (!course()) { openMenu(); return; }
+  const r = holeRec();
+  if (!r.shots.length) { toast('먼저 티에서 「⛳ 티샷 위치」를 누르세요 — 그다음 OB·해저드를 기록합니다', 3000); return; }
+  const n = r.shots.length - 1, from = n === 0 ? '티' : `${shotNums(r.shots)[n]}샷 자리`, done = shotsStrokes(r.shots);
+  const opt = (act, title, sub) => `<button data-act="${act}" style="text-align:left;padding:12px">${title}<br><span class="muted">${sub}</span></button>`;
+  openSheet(kind === 'ob'
+    ? `<h3>🚫 OB — ${done + 1}타째 샷이 나갔을 때</h3><div class="list">
+      ${opt('penObTee', `⛳ ${n === 0 ? 'OB티(특설티)로 가서 치기' : '나간 곳 근처·OB티에서 치기'} <b>· 2벌타</b>`, `로컬룰 · 지금 서 있는 곳을 기록 → 다음 샷이 <b>${done + 4}타째</b> (그 자리에 도착해서 누르세요)`)}
+      ${opt('penObRe', `🔁 ${from}에서 다시 치기 <b>· 1벌타</b>`, `정식 규칙(제자리) · 위치는 그대로 → 다시 치는 샷이 <b>${done + 3}타째</b>`)}
+      <button data-act="close">닫기</button></div>`
+    : `<h3>💧 해저드 — ${done + 1}타째 샷이 빠졌을 때</h3><div class="list">
+      ${opt('penHzDrop', '💧 드롭하거나 해저드티에서 치기 <b>· 1벌타</b>', `지금 서 있는 곳을 기록 → 다음 샷이 <b>${done + 3}타째</b> (드롭한 자리에 서서 누르세요)`)}
+      ${opt('penHzRe', `🔁 ${from}에서 다시 치기 <b>· 1벌타</b>`, `위치는 그대로 → 다시 치는 샷이 <b>${done + 3}타째</b>`)}
+      <button data-act="close">닫기</button></div>`);
+}
+function penReplay(kind) {
+  const r = holeRec(), last = r.shots[r.shots.length - 1];
+  (last.rep = last.rep || []).push(kind);
+  autoStrokes(r); save(); closeSheet(); render();
+  toast(`${PEN_NAME[kind]} +1벌타 · 같은 자리에서 ${shotsStrokes(r.shots) + 1}타째`, 3500);
+}
+async function penMove(kind) {
+  const r = holeRec(); closeSheet();
+  if (!me) { toast('GPS 신호 대기 중'); return; }
+  const s = await stablePosition(); if (!s) return;
+  const add = kind === 'ob' ? 2 : 1, label = kind === 'ob' ? (r.shots.length === 1 ? 'OB티' : 'OB 드롭') : '해저드 드롭';
+  r.shots.push({ p: s.p, acc: s.acc, t: Date.now(), pen: { kind, add, label } });
+  autoStrokes(r); save(); render();
+  const pin = pinPoint();
+  toast(`${PEN_NAME[kind]} +${add}벌타 · ${label}에서 ${shotsStrokes(r.shots) + 1}타째` + (pin ? ` · 핀까지 ${fmt(haversine(s.p, pin))}${unitLbl()}` : ''), 3500);
+}
+document.getElementById('obBtn').addEventListener('click', () => penSheet('ob'));
+document.getElementById('hzBtn').addEventListener('click', () => penSheet('hz'));
 document.getElementById('dPin').parentElement.addEventListener('click', () => {
   const h = holeDef(); if (h && !(h.green && h.green.c)) enterSetup('c');
 });
@@ -731,16 +836,30 @@ document.querySelectorAll('[data-c]').forEach(b => bindTap(b, () => {
   if (!needRound()) return;
   const r = holeRec(), k = b.dataset.c;
   if (navigator.vibrate) navigator.vibrate(10);
-  r[k] = Math.max(0, (parseInt(r[k], 10) || 0) + (+b.dataset.d));
+  const cur = parseInt(r[k], 10) || 0, d = +b.dataset.d, par = holeDef().par;
+  // 타수 첫 입력은 파 기준 — ＋ 한 번 = 보기(파+1), − 한 번 = 버디(파−1), 가운데 = 파 (라운드 중 최소 입력)
+  r[k] = k === 'strokes' && !cur ? Math.max(1, par + d) : Math.max(0, cur + d);
   if (k === 'strokes') r.manual = true;          // 타수를 직접 바꾸면 자동 계산 중지 (OB·벌타 등)
   else autoStrokes(r);
-  if (k === 'putts' && r.putts > r.strokes) r.strokes = r.putts;
+  if (k === 'putts' && r.strokes && r.putts > r.strokes) r.strokes = r.putts;
   save(); render();
+  // 그린 미등록 홀에서 첫 퍼트 입력 = 지금 그린 위 → 서 있는 곳으로 등록하는 게 가장 정확하다고 알려 줌
+  const hd0 = holeDef();
+  if (k === 'putts' && r.putts === 1 && !(hd0.green && hd0.green.c)) toast('⛳ 그린 위에 계시면: 아래 「그린 위치 미등록」 줄 → 그린 한가운데 서서 「📍여기」 = 가장 정확한 등록', 5000);
   const el = document.getElementById(k); el.style.color = 'var(--accent)'; setTimeout(() => { el.style.color = ''; }, 250);
 }));
 
 // ---------- 타수·퍼트 직접 입력 화면 — 숫자를 누르면 큰 버튼으로 바로 입력 (샷 기록 없이도, 지난 홀도) ----------
 let qsHole = 0;
+const relTxt = (s, par) => s === par ? '파' : s > par ? '+' + (s - par) : '−' + (par - s);
+function paintStrokes(r, par) {   // 큰 글씨 = 파 기준(+1·파·−1), 작은 글씨 = 실제 타수
+  const el = document.getElementById('strokes'), s = r ? r.strokes : 0;
+  el.classList.toggle('empty', !!r && !s); el.dataset.s = s;
+  if (!r) { el.textContent = 0; return; }
+  if (!s) { el.innerHTML = '파<small>누르면 입력</small>'; return; }
+  const nm = s === par || /^\+/.test(scoreName(s, par)) ? '' : ' ' + scoreName(s, par);
+  el.innerHTML = `${relTxt(s, par)}<small>${s}타${nm}</small>`;
+}
 const scoreName = (s, par) => s === 1 ? '홀인원' : ({ '-3': '알바트로스', '-2': '이글', '-1': '버디', 0: '파', 1: '보기', 2: '더블', 3: '트리플' })[s - par] || (s - par > 0 ? `+${s - par}` : '');
 function needRound() {
   if (round() && course()) return true;
@@ -752,7 +871,7 @@ function scoreSheet(i) {
   qsHole = i == null ? holeIdx() : (i + 18) % 18;
   const r = rd.holes[qsHole], par = course().holes[qsHole].par, auto = !r.manual && r.shots.length >= 2;
   const sMax = Math.max(par + 5, 9, r.strokes);
-  const sBtn = s => `<button data-act="qsS" data-id="${s}" class="${s === r.strokes ? 'on' : ''}" style="padding:10px 2px;line-height:1.15"><b style="font-size:20px">${s}</b><br><small>${scoreName(s, par)}</small></button>`;
+  const sBtn = s => `<button data-act="qsS" data-id="${s}" class="${s === r.strokes ? 'on' : ''}" style="padding:10px 2px;line-height:1.15"><b style="font-size:20px">${relTxt(s, par)}</b><br><small>${s}타 ${s === par || /^\+/.test(scoreName(s, par)) ? '' : scoreName(s, par)}</small></button>`;
   const pBtn = p => `<button data-act="qsP" data-id="${p}" class="${p === r.putts ? 'on' : ''}" style="padding:12px 2px;font-size:20px;font-weight:700">${p}</button>`;
   const empty = rd.holes.map((h, k) => !h.strokes && k < holeIdx() ? k + 1 : 0).filter(Boolean);
   openSheet(`<div class="row" style="margin:0 0 6px"><button data-act="qsHole" data-id="-1" style="flex:0 0 auto">◀</button>
@@ -762,7 +881,7 @@ function scoreSheet(i) {
     <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px">${Array.from({ length: sMax }, (_, k) => sBtn(k + 1)).join('')}</div>
     <p style="margin:12px 0 4px"><b>퍼트</b></p>
     <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:6px">${[0, 1, 2, 3, 4, 5].map(pBtn).join('')}</div>
-    ${r.manual && r.shots.length >= 2 ? `<div class="list"><button data-act="qsAuto">📍 샷 기록으로 자동 계산 (${r.shots.length - 1 + r.putts}타)</button></div>` : ''}
+    ${r.manual && r.shots.length >= 2 ? `<div class="list"><button data-act="qsAuto">📍 샷 기록으로 자동 계산 (${shotsStrokes(r.shots) + r.putts}타)</button></div>` : ''}
     ${empty.length ? `<p style="color:var(--warn);margin:8px 0 0">미입력: ${empty.join('·')}번홀 — ◀로 가서 입력</p>` : ''}
     <div class="row"><button data-act="qsClear">지우기</button><button data-act="close" class="${r.strokes && qsHole === holeIdx() ? '' : 'primary'}">✓ 닫기</button></div>
     ${r.strokes && qsHole === holeIdx() ? `<div class="list" style="margin:0"><button data-act="qsNext" class="primary">✅ ${qsHole + 1}번홀 끝 — ${qsHole < 17 ? `${qsHole + 2}번홀로 ▶` : '라운드 끝내기'}</button></div>` : ''}`);
@@ -782,7 +901,15 @@ bindTap(document.getElementById('holeDoneBtn'), () => {
 });
 document.getElementById('noGreenBar').addEventListener('click', () => { if (course()) enterSetup('c'); });
 ['shotList', 'lastShot'].forEach(id => document.getElementById(id).addEventListener('click', () => { if (round() && course()) flowSheet(round(), course(), null, holeIdx()); }));
-['strokes', 'putts', 'strokesLbl', 'puttsLbl'].forEach(id => document.getElementById(id).addEventListener('click', () => scoreSheet()));
+// 타수 가운데: 아직 안 넣었으면 한 번에 「파」, 넣었으면 직접 입력 화면
+bindTap(document.getElementById('strokes'), () => {
+  if (!needRound()) return;
+  const r = holeRec();
+  if (r.strokes) { scoreSheet(); return; }
+  if (navigator.vibrate) navigator.vibrate(10);
+  r.strokes = Math.max(holeDef().par, r.putts); r.manual = true; save(); render();
+});
+['putts', 'strokesLbl', 'puttsLbl'].forEach(id => document.getElementById(id).addEventListener('click', () => scoreSheet()));
 
 // ---------- 홀 이동 ----------
 function goHole(d, auto) {
@@ -955,6 +1082,10 @@ box.addEventListener('click', e => {
   else if (a === 'locPick') { const r = locState.results[+t.dataset.k]; if (r) setCourseCenter(id, [+r.lat, +r.lon]); }
   else if (a === 'loc') locSheet(id, store.courses[id].name);
   else if (a === 'goto') { closeSheet(); goHole(+id - holeIdx()); }
+  else if (a === 'penObTee') penMove('ob');
+  else if (a === 'penHzDrop') penMove('hz');
+  else if (a === 'penObRe') penReplay('ob');
+  else if (a === 'penHzRe') penReplay('hz');
   else if (a === 'holePar') { setPar(round().courseId, holeIdx(), +id); save(); render(); holeSheet(); toast(`${holeIdx() + 1}번홀 Par ${id}로 저장`); }
   else if (a === 'holeClear') { if (confirm('이 홀의 그린·티 위치를 지울까요?')) { holeDef().green = null; holeDef().tee = null; save(); render(); holeSheet(); } }
   else if (a === 'osmManual') { closeSheet(); newCourse(osmState.picked ? osmState.picked.name : ''); }
@@ -965,11 +1096,11 @@ box.addEventListener('click', e => {
   else if (a === 'edit') editCourse(id);
   else if (a === 'delCourse') { if (confirm('코스를 삭제할까요?')) { delete store.courses[id]; save(); manageCourses(); } }
   else if (a === 'histCard') { const h = store.history[+id]; showCard(h, h.courseSnapshot, +id); }
-  else if (a === 'betDel') { const h = store.history[+id]; if (h && confirm('이 라운드의 내기 게임 기록(오장·업다운)만 지울까요?\n스코어·샷 궤적은 그대로 남습니다.')) { dropBet(h); save(); showCard(h, h.courseSnapshot, +id); toast('내기 기록을 지웠습니다'); } }
-  else if (a === 'betDelAll') { const n = store.history.filter(hasBet).length; if (confirm(`${n}개 라운드의 내기 게임 기록을 모두 지울까요?
-스코어·샷 궤적은 그대로 남습니다.`)) { store.history.forEach(dropBet); save(); showHistory(); toast('내기 기록을 모두 지웠습니다'); } }
+  else if (a === 'betDel') { const h = store.history[+id]; if (h && confirm('이 라운드의 내기 게임 기록(오장·업다운)만 지울까요?\n스코어·샷 궤적은 그대로 남습니다.')) { if (isLive(h)) dropBet(store.round); dropBet(h); save(); showCard(h, h.courseSnapshot, +id); toast('내기 기록을 지웠습니다'); } }
+  else if (a === 'betDelAll') { const n = store.history.filter(h => hasBet(h) && !isLive(h)).length; if (confirm(`${n}개 라운드의 내기 게임 기록을 모두 지울까요?
+스코어·샷 궤적은 그대로 남습니다.${store.history.some(h => isLive(h) && hasBet(h)) ? ' (진행 중인 라운드의 게임은 그대로 둡니다)' : ''}`)) { store.history.forEach(h => { if (!isLive(h)) dropBet(h); }); save(); showHistory(); toast('내기 기록을 모두 지웠습니다'); } }
   else if (a === 'histDel') { const h = store.history[+id]; if (h && confirm(`${new Date(h.date).toLocaleDateString('ko-KR')} ${h.courseSnapshot.name} 라운드를 통째로 삭제할까요?
-스코어·샷 궤적·내기 기록이 모두 지워지고 되살릴 수 없습니다.`)) { store.history.splice(+id, 1); save(); showHistory(); toast('라운드를 삭제했습니다'); } }
+스코어·샷 궤적·내기 기록이 모두 지워지고 되살릴 수 없습니다.`)) { const live = isLive(h); store.history.splice(+id, 1); if (live) { store.round = null; layers.clearLayers(); render(); } save(); showHistory(); toast(live ? '진행 중이던 라운드를 삭제했습니다' : '라운드를 삭제했습니다'); } }
   else if (a === 'histHole') showHoleTrack(+id, +t.dataset.k);
   else if (a === 'export') exportData();
   else if (a === 'import') document.getElementById('importFile').click();
@@ -1270,7 +1401,7 @@ function openHome(game) {
       <p style="margin:0 0 4px"><b>${stale ? '끝내지 않은 라운드' : '진행 중인 라운드'}</b> <span class="muted">· ${esc(course().name)} · ${holeIdx() + 1}번홀 · ${n ? n + '홀 기록' : '기록 없음'}</span></p>
       <div class="list" style="margin:0"><button data-act="close" class="${stale ? '' : 'primary'}">▶ 이어서 하기 <span class="muted">· ${holeIdx() + 1}번홀부터</span></button>
         <button data-act="finish">🏁 이 라운드 끝내기 <span class="muted">· ${n ? '저장 또는 기록 버리기' : '기록 없음'}</span></button></div>
-      ${n ? '<p class="muted" style="margin:4px 0 0">새 라운드를 시작하면 이 라운드는 자동으로 「지난 라운드」에 저장됩니다.</p>' : ''}</div>` : ''}
+      ${n ? '<p class="muted" style="margin:4px 0 0">이 라운드는 입력할 때마다 「지난 라운드」에 자동 저장되고 있습니다.</p>' : ''}</div>` : ''}
     <p style="margin:0 0 4px"><b>${live ? '⛳ 새 라운드 시작' : '⛳ 오늘 라운딩할 골프장'}</b></p>
     <div class="row"><input type="text" id="homeQ" placeholder="골프장 이름 입력 (예: 레이크사이드)" enterkeyhint="search" autocomplete="off"></div>
     <div id="homeOut"></div>
@@ -1432,27 +1563,44 @@ function greenCount(id) { return store.courses[id].holes.filter(h => h.green && 
 // 쉬고 있는 라운드 = 기록이 하나도 없거나, 마지막 기록 후 3시간 경과·날짜 변경(종료를 깜빡한 경우)
 // → 앱을 열면 첫 화면(골프장 검색)을 보여 주고, 새 라운드 시작 시 기록이 있으면 자동 저장
 const IDLE_MS = 3 * 3600 * 1000;
-const roundPlayed = rd => rd.holes.some(h => h.strokes || h.putts || h.shots.length);
+// 기록 있는 홀: 내 타수·퍼트·샷 위치, 또는 내기 게임(오장 타수·업다운 결과)만 넣은 홀도 포함
+const holePlayed = (rd, i) => { const h = rd.holes[i], g = rd.game && rd.game.holes && rd.game.holes[i], u = rd.updown && rd.updown.w;
+  return !!(h.strokes || h.putts || h.shots.length || (g && g.s && g.s.some(Boolean)) || (u && u[i] != null)); };
+const playedHoles = rd => rd.holes.filter((h, i) => holePlayed(rd, i)).length;
+const roundPlayed = rd => playedHoles(rd) > 0;
+// 라운드는 시작하는 순간 「지난 라운드」에 들어가고, 저장(save)할 때마다 그 칸이 같이 갱신됨
+// → 끝내기를 잊거나 앱이 꺼져도 기록이 남음. 필요 없는 라운드는 지난 라운드에서 삭제
+const newRid = () => 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+function liveHistIdx() { const rd = store.round; return rd && rd.rid ? store.history.findIndex(h => h.rid === rd.rid) : -1; }
+const isLive = h => !!(h && h.rid && store.round && h.rid === store.round.rid);
+function syncLive() {
+  const rd = store.round, c = rd && store.courses[rd.courseId]; if (!c) return;
+  if (!rd.rid) rd.rid = newRid();
+  const entry = { ...JSON.parse(JSON.stringify(rd)), courseSnapshot: JSON.parse(JSON.stringify(c)) }, k = liveHistIdx();
+  if (k >= 0) store.history[k] = entry; else store.history.unshift(entry);
+}
+function dropLive() { const k = liveHistIdx(); if (k >= 0) store.history.splice(k, 1); }
 function roundIsStale() {
   const rd = round(); if (!rd) return false;
   if (!roundPlayed(rd)) return true;
   const last = rd.touched || Date.parse(rd.date);
   return Date.now() - last > IDLE_MS || new Date(last).toDateString() !== new Date().toDateString();
 }
-function archiveStaleRound() {
-  const rd = round(), played = roundPlayed(rd) && !!course(), name = course() ? course().name : '';
-  if (played) store.history.unshift({ ...rd, courseSnapshot: JSON.parse(JSON.stringify(course())) });
+function archiveStaleRound() {   // 라운드 닫기 — 기록은 이미 「지난 라운드」에 있음 (기록이 하나도 없는 빈 라운드만 지움)
+  const rd = round(); if (!rd) return;
+  const n = playedHoles(rd), name = course() ? course().name : '';
+  if (n) syncLive(); else dropLive();
   store.round = null; save(); layers.clearLayers();
-  if (played) toast(`지난 라운드(${name} · ${rd.holes.filter(h => h.strokes || h.putts || h.shots.length).length}홀 기록)는 ☰ → 「지난 라운드」에 저장했습니다`, 4000);
+  if (n) toast(`지난 라운드(${name} · ${n}홀 기록)는 ☰ → 「지난 라운드」에 저장되어 있습니다`, 4000);
 }
 function startRound(id, quiet) {   // quiet: 내기 게임만 하는 경우 — 그린 설정 안내 생략
   if (roundIsStale()) archiveStaleRound();
   if (round()) {
     const n = playedHoles(round());
-    if (n && !confirm(`진행 중인 라운드(${course() ? course().name : ''} · ${n}홀 기록)는 「지난 라운드」에 저장하고 새로 시작할까요?`)) return;
+    if (n && !confirm(`진행 중인 라운드(${course() ? course().name : ''} · ${n}홀 기록)는 「지난 라운드」에 저장된 채로 두고 새로 시작할까요?`)) return;
     archiveStaleRound();
   }
-  store.round = { courseId: id, date: new Date().toISOString(), hole: 0,
+  store.round = { courseId: id, rid: newRid(), date: new Date().toISOString(), hole: 0,
     holes: Array.from({ length: 18 }, () => ({ strokes: 0, putts: 0, pin: 50, shots: [] })) };
   save(); closeSheet(); render(); fitHole();
   if (quiet) return;
@@ -1538,9 +1686,11 @@ function shotFlowSvg(rec, hd) {
   let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;max-width:520px;background:#13301f;border-radius:10px" role="img" aria-label="샷 흐름도">
     <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#6cc4ff"/></marker></defs>`;
   s += `<rect x="${gx}" y="48" width="${W - gx - 4}" height="60" rx="12" fill="#3f9a58" opacity=".55"/><text x="${W - 10}" y="61" fill="#cfe" font-size="10" text-anchor="end">그린</text>`;
-  for (let i = 1; i <= n; i++) s += arrow(xs[i - 1], ys[i - 1], xs[i], ys[i], `${fmt(legs[i - 1])}${unitLbl()}`);
+  for (let i = 1; i <= n; i++) s += arrow(xs[i - 1], ys[i - 1], xs[i], ys[i], legText(shots, i), !!shots[i].pen);
   s += box(xs[0], ys[0], '티', '#2f7d45', '#fff', 30);
-  for (let i = 1; i <= n; i++) s += box(xs[i], ys[i], `${i}샷`, i === n && onGreen ? '#1f5a33' : '#2f7d45');
+  const nums = shotNums(shots);
+  for (let i = 1; i <= n; i++) { const lb = shotLabel(shots, i, nums); s += box(xs[i], ys[i], lb, shots[i].pen ? '#a8382c' : i === n && onGreen ? '#1f5a33' : '#2f7d45', '#fff', Math.max(40, lb.length * 11 + 8)); }
+  shots.forEach((sh, i) => { if (repCount(sh) && i <= xs.length - 1) s += `<text x="${xs[i]}" y="${ys[i] + 24}" fill="#ff9d8a" font-size="10" font-weight="700" text-anchor="middle">${repText(sh)}</text>`; });
   const cupX = W - 34, cupY = 76, left = pin ? haversine(last, pin) : null;
   s += `<rect x="${cupX - 22}" y="${cupY - 11}" width="44" height="22" rx="5" fill="#ffd76a"/><text x="${cupX}" y="${cupY + 4.5}" fill="#3a2a00" font-size="12" font-weight="700" text-anchor="middle">홀컵</text>`;
   const note = [rec.putts ? `퍼트 ${rec.putts}` : '', onGreen && left != null ? `핀 ${fmt(left)}${unitLbl()}` : ''].filter(Boolean).join(' · ');
@@ -1549,9 +1699,10 @@ function shotFlowSvg(rec, hd) {
   return s + labels + '</svg>';
 }
 function flowTitle(rec, hd, i) {
-  const par = hd.par, st = rec.strokes, extra = st ? st - (Math.max(0, rec.shots.length - 1) + rec.putts) : 0;
+  const par = hd.par, st = rec.strokes, extra = st ? st - (shotsStrokes(rec.shots) + rec.putts) : 0, pen = penaltyOf(rec.shots);
   return `<b>${i + 1}번홀</b> · Par ${par}${st ? ` · <b>${st}타</b> ${scoreName(st, par)}` : ''}${rec.putts ? ` · ${rec.putts}퍼트` : ''}`
-    + (rec.shots.length >= 2 && extra > 0 ? ` <span class="muted">· 기록 안 한 샷·벌타 ${extra}</span>` : '');
+    + (pen ? ` <span style="color:#ff9d8a">· 벌타 ${pen}</span>` : '')
+    + (rec.shots.length >= 2 && extra > 0 ? ` <span class="muted">· 기록 안 한 샷 ${extra}</span>` : '');
 }
 let flowCtx = null;
 function flowSheet(rd, c, hi, only) {   // 홀별 샷 흐름 모아 보기 (only: 그 홀만)
@@ -1560,7 +1711,7 @@ function flowSheet(rd, c, hi, only) {   // 홀별 샷 흐름 모아 보기 (only
   const items = idx.map(i => {
     const rec = rd.holes[i], hd = c.holes[i], svg = shotFlowSvg(rec, hd);
     const go = live ? `data-act="goto" data-id="${i}"` : rec.shots.length ? `data-act="histHole" data-id="${hi}" data-k="${i}"` : '';
-    return `<div style="margin:8px 0;${go ? 'cursor:pointer' : ''}" ${go}><p style="margin:0 0 4px">${flowTitle(rec, hd, i)}</p>${svg ? `<div class="himg" data-i="${i}">${svg}</div>` : '<p class="muted" style="margin:0">📍 샷 위치 기록 없음 — 타수만 입력해서 사진이 없습니다</p>'}</div>`;
+    return `<div style="margin:8px 0;${go ? 'cursor:pointer' : ''}" ${go}><p style="margin:0 0 4px">${flowTitle(rec, hd, i)}</p>${svg ? `<div class="himg" data-i="${i}">${svg}</div>` : `<p class="muted" style="margin:0">📍 ${rec.shots.length === 1 ? '티샷 위치만 기록됨 — 공 있는 곳에서 「● 샷 위치 기록」을 누르면 궤적이 그려집니다' : rec.strokes || rec.putts ? '샷 위치 기록 없음 — 타수만 입력해서 사진이 없습니다' : '아직 이 홀 샷 기록이 없습니다 — 티에서 「⛳ 티샷 위치」부터'}${live && only != null ? ' · 지난 홀은 ◀' : ''}</p>`}</div>`;
   }).join('');
   const nav = only != null ? `<div class="row"><button data-act="flowHole" data-id="${(only + 17) % 18}">◀</button><button data-act="flowAll">전체 홀 보기</button><button data-act="flowHole" data-id="${(only + 1) % 18}">▶</button></div>`
     + (rd.holes[only].shots.length >= 2 ? `<div class="list" style="margin:4px 0"><button data-act="holeImgSave" data-id="${only}">📷 이 홀 사진 저장·공유 <span class="muted">(카톡 등)</span></button></div>` : '') : '';
@@ -1578,9 +1729,8 @@ function flowSheet(rd, c, hi, only) {   // 홀별 샷 흐름 모아 보기 (only
 function openPhotos() {
   const rd = round(), c = course();
   if (!rd || !c) { if (store.history.length) showHistory(); else toast('라운드에서 샷 위치를 기록하면 홀별 사진이 만들어집니다', 3000); return; }
-  const cur = holeIdx();
-  for (let k = 0; k < 18; k++) { const i = (cur - k + 18) % 18; if (rd.holes[i].shots.length >= 2) { flowSheet(rd, c, null, i); return; } }
-  flowSheet(rd, c, null);
+  // 항상 지금 화면의 홀 — 홀 중간(티샷·세컨샷까지만)이어도 그때까지의 궤적. 지난 홀은 그 홀로 돌아가서(◀·쓸기) 누르거나 사진 화면의 ◀
+  flowSheet(rd, c, null, holeIdx());
 }
 function flowAll(t) {   // 스코어카드 버튼(data-id=지난 라운드 번호) 또는 흐름도 안의 「전체 홀 보기」
   const id = t.dataset.id;
@@ -1642,7 +1792,7 @@ function loadTile(url) {
 const holeImgCache = new Map();
 async function holeImageURL(rec, hd, meta) {   // meta: { i, course, date } → dataURL(jpeg) 또는 null
   if (/jsdom/i.test(navigator.userAgent) || !rec || rec.shots.length < 2) return null;
-  const key = JSON.stringify([meta.i, meta.date, rec.shots.map(s => s.p), rec.putts, rec.strokes, rec.pin, hd.green, hd.par, store.unit]);
+  const key = JSON.stringify([meta.i, meta.date, rec.shots.map(s => [s.p, s.pen, s.rep]), rec.putts, rec.strokes, rec.pin, hd.green, hd.par, store.unit]);
   if (holeImgCache.has(key)) return holeImgCache.get(key);
   const W = IMG_W, H = IMG_H, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const ctx = cv.getContext('2d'); if (!ctx) return null;
@@ -1673,16 +1823,16 @@ async function holeImageURL(rec, hd, meta) {   // meta: { i, course, date } → 
     ctx.fillStyle = 'rgba(126,224,138,.22)'; ctx.strokeStyle = 'rgba(200,255,210,.9)'; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.arc(c[0], c[1], r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
   }
-  const line = (a, b, dash) => {
+  const line = (a, b, dash, col) => {   // col: 벌타 구간(OB·해저드) 빨강
     ctx.save(); ctx.setLineDash(dash ? [10, 8] : []); ctx.lineCap = 'round';
     ctx.strokeStyle = 'rgba(0,0,0,.55)'; ctx.lineWidth = 7; ctx.beginPath(); ctx.moveTo(...a); ctx.lineTo(...b); ctx.stroke();
-    ctx.strokeStyle = dash ? '#ffe9a8' : '#ffffff'; ctx.lineWidth = 3.5; ctx.beginPath(); ctx.moveTo(...a); ctx.lineTo(...b); ctx.stroke();
+    ctx.strokeStyle = col || (dash ? '#ffe9a8' : '#ffffff'); ctx.lineWidth = 3.5; ctx.beginPath(); ctx.moveTo(...a); ctx.lineTo(...b); ctx.stroke();
     ctx.restore();
     const an = Math.atan2(b[1] - a[1], b[0] - a[0]), tip = [b[0] - Math.cos(an) * 13, b[1] - Math.sin(an) * 13];
-    ctx.fillStyle = dash ? '#ffe9a8' : '#ffffff'; ctx.beginPath(); ctx.moveTo(...tip);
+    ctx.fillStyle = col || (dash ? '#ffe9a8' : '#ffffff'); ctx.beginPath(); ctx.moveTo(...tip);
     ctx.lineTo(tip[0] - Math.cos(an - .45) * 16, tip[1] - Math.sin(an - .45) * 16); ctx.lineTo(tip[0] - Math.cos(an + .45) * 16, tip[1] - Math.sin(an + .45) * 16); ctx.fill();
   };
-  for (let k = 1; k <= n; k++) line(P[k - 1], P[k]);
+  for (let k = 1; k <= n; k++) line(P[k - 1], P[k], !!rec.shots[k].pen, rec.shots[k].pen ? '#ff6b57' : null);
   const last = shots[n], onGreen = !!(g && haversine(last, g.c) <= greenRadius(g)), left = pin ? haversine(last, pin) : null;
   if (pin && !onGreen) line(P[n], L.toScreen(pin), true);
   if (pin) {   // 깃발(홀컵)
@@ -1695,21 +1845,32 @@ async function holeImageURL(rec, hd, meta) {   // meta: { i, course, date } → 
     ctx.fillStyle = k === 0 ? '#ffffff' : '#ff7a45'; ctx.strokeStyle = '#000'; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.arc(p[0], p[1], k === 0 ? 8 : 7, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
   });
-  for (let k = 1; k <= n; k++) {   // 거리 글자 (선 가운데, 위쪽으로 살짝)
-    const a = P[k - 1], b = P[k], d = haversine(shots[k - 1], shots[k]);
-    tag((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - 18, `${fmt(d)}${unitLbl()}`, 'rgba(0,0,0,.72)', '#fff', 21);
-  }
-  P.forEach((p, k) => tag(p[0], p[1] + 24, k === 0 ? '티' : `${k}샷`, k === 0 ? '#2f7d45' : 'rgba(31,90,51,.95)', '#fff', 17));
+  // 글자 겹침 피하기: 이미 놓인 글자·샷 점·깃발 자리를 피해 후보 위치(아래→위→옆…) 중 빈 곳에 놓음
+  const boxes = P.map(p => [p[0] - 9, p[1] - 9, 18, 18]);
+  const hit = r => r[1] < 46 || r[1] + r[3] > H - 22 || r[0] < 2 || r[0] + r[2] > W - 2 || boxes.some(b => r[0] < b[0] + b[2] && b[0] < r[0] + r[2] && r[1] < b[1] + b[3] && b[1] < r[1] + r[3]);
+  const place = (x, y, offs, text, bg, fg, size) => {
+    ctx.font = `700 ${size}px ${F}`; const w = ctx.measureText(text).width + 14, h = size + 10;
+    const at = offs.find(([dx, dy]) => !hit([x + dx - w / 2, y + dy - h / 2, w, h])) || offs[0];
+    boxes.push([x + at[0] - w / 2, y + at[1] - h / 2, w, h]); tag(x + at[0], y + at[1], text, bg, fg, size);
+  };
   if (pin) {
     const q = L.toScreen(pin), txt = [rec.putts ? `퍼트 ${rec.putts}` : '', left != null ? (onGreen ? `핀 ${fmt(left)}${unitLbl()}` : `남은 ${fmt(left)}${unitLbl()}`) : ''].filter(Boolean).join(' · ');
-    tag(q[0], q[1] - 52, '홀컵', '#ffd76a', '#3a2a00', 17);
-    if (txt) tag(q[0], q[1] + 24, txt, 'rgba(0,0,0,.75)', '#ffe9a8', 17);
+    boxes.push([q[0] - 3, q[1] - 36, 30, 40]);   // 깃발
+    place(q[0], q[1], [[0, -52], [0, 30]], '홀컵', '#ffd76a', '#3a2a00', 17);
+    if (txt) place(q[0], q[1], [[0, 28], [0, 54], [-70, 28], [0, -80]], txt, 'rgba(0,0,0,.75)', '#ffe9a8', 17);
+  }
+  const nums = shotNums(rec.shots);
+  P.forEach((p, k) => place(p[0], p[1], [[0, 24], [0, -24], [-40, 0], [40, 0], [0, 48], [0, -48]], shotLabel(rec.shots, k, nums), k === 0 ? '#2f7d45' : rec.shots[k].pen ? 'rgba(168,56,44,.95)' : 'rgba(31,90,51,.95)', '#fff', 17));
+  P.forEach((p, k) => { if (repCount(rec.shots[k])) place(p[0], p[1], [[0, -26], [0, 50], [-70, 0], [70, 0], [0, -50]], repText(rec.shots[k]), 'rgba(168,56,44,.92)', '#fff', 15); });
+  for (let k = 1; k <= n; k++) {   // 거리 글자 (선 가운데, 위쪽으로 살짝)
+    const a = P[k - 1], b = P[k], d = haversine(shots[k - 1], shots[k]);
+    place((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, [[0, -18], [0, 18], [0, -40], [0, 40]], legText(rec.shots, k), rec.shots[k].pen ? 'rgba(168,56,44,.9)' : 'rgba(0,0,0,.72)', '#fff', 21);
   }
   // 3) 위 제목줄·아래 출처
   const par = hd.par, st = rec.strokes;
   ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(0, 0, W, 44);
   ctx.font = `700 22px ${F}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#fff';
-  ctx.fillText(`${meta.i + 1}번홀 · Par ${par}${st ? ` · ${st}타 ${scoreName(st, par)}` : ''}${rec.putts ? ` · ${rec.putts}퍼트` : ''}`, 14, 23);
+  ctx.fillText(`${meta.i + 1}번홀 · Par ${par}${st ? ` · ${st}타 ${scoreName(st, par)}` : ''}${rec.putts ? ` · ${rec.putts}퍼트` : ''}${penaltyOf(rec.shots) ? ` · 벌타 ${penaltyOf(rec.shots)}` : ''}`, 14, 23);
   ctx.font = `500 15px ${F}`; ctx.textAlign = 'right'; ctx.fillStyle = '#cfe';
   ctx.fillText(`${meta.course || ''} · ${new Date(meta.date).toLocaleDateString('ko-KR')}`, W - 12, 23);
   ctx.font = `12px ${F}`; ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fillText('위성사진 Esri World Imagery', W - 8, H - 10);
@@ -1740,11 +1901,10 @@ async function saveHoleImg(rd, c, i) {   // 사진 저장·공유 (카톡 등)
 }
 function longest(shots) {
   let m = 0;
-  for (let i = 1; i < shots.length; i++) m = Math.max(m, haversine(shots[i - 1].p, shots[i].p));
+  for (let i = 1; i < shots.length; i++) if (!shots[i].pen) m = Math.max(m, haversine(shots[i - 1].p, shots[i].p));
   return m ? fmt(m) : '';
 }
 // 라운드 끝내기: 실수로 시작했거나 중간에 그만둔 라운드도 바로 정리 (저장 / 기록 버리기)
-const playedHoles = rd => rd.holes.filter(h => h.strokes || h.putts || h.shots.length).length;
 function endRoundSheet() {
   const rd = round(); if (!rd) return;
   const n = playedHoles(rd), tot = rd.holes.reduce((s, x) => s + x.strokes, 0);
@@ -1763,13 +1923,14 @@ function endRoundDone(msg) {
 }
 function finishRound() {
   const rd = round(); if (!rd) return;
-  store.history.unshift({ ...rd, courseSnapshot: JSON.parse(JSON.stringify(course())) });
+  syncLive();
   endRoundDone('라운드가 「지난 라운드」에 저장되었습니다');
 }
 function discardRound() {
   const rd = round(); if (!rd) return;
   if (roundPlayed(rd) && !confirm(`${playedHoles(rd)}홀 기록을 저장하지 않고 버릴까요?
 버린 기록은 되살릴 수 없습니다.`)) return;
+  dropLive();
   endRoundDone(roundPlayed(rd) ? '기록을 버리고 라운드를 끝냈습니다' : '라운드를 끝냈습니다');
 }
 // 내기 게임(오장·업다운)은 그날 정산용 → 라운드 기록(스코어·샷 궤적)과 따로 지움
@@ -1779,11 +1940,11 @@ function showHistory() {
   openSheet(`<h3>지난 라운드</h3><div class="list">
     ${store.history.map((h, i) => {
       const tot = h.holes.reduce((s, x) => s + x.strokes, 0), pt = h.holes.reduce((s, x) => s + x.putts, 0), n = playedHoles(h);
-      return `<button data-act="histCard" data-id="${i}">${new Date(h.date).toLocaleDateString('ko-KR')} · ${esc(h.courseSnapshot.name)} · ${tot}타 / ${pt}퍼트${n < 18 ? ` <span class="muted">· ${n}홀</span>` : ''}${h.game ? ' 🎲' : ''}${h.updown ? ' 🤝' : ''}</button>`;
+      return `<button data-act="histCard" data-id="${i}">${new Date(h.date).toLocaleDateString('ko-KR')} · ${esc(h.courseSnapshot.name)} · ${tot}타 / ${pt}퍼트${n < 18 ? ` <span class="muted">· ${n}홀</span>` : ''}${h.game ? ' 🎲' : ''}${h.updown ? ' 🤝' : ''}${isLive(h) ? ' <b style="color:var(--accent)">· 진행 중</b>' : ''}</button>`;
     }).join('') || '<p class="muted">저장된 라운드가 없습니다.</p>'}
-    ${store.history.some(hasBet) ? '<button data-act="betDelAll">🎲 내기 게임 기록 모두 지우기 <span class="muted">· 스코어·샷 기록은 그대로</span></button>' : ''}
+    ${store.history.some(h => hasBet(h) && !isLive(h)) ? '<button data-act="betDelAll">🎲 내기 게임 기록 모두 지우기 <span class="muted">· 스코어·샷 기록은 그대로</span></button>' : ''}
     <button data-act="close">닫기</button></div>
-    <p class="muted">🎲 오장게임 · 🤝 팀 업다운 기록이 있는 라운드. 내기 기록은 그날 정산용이라 따로 지울 수 있고, 스코어·샷 궤적은 라운드를 삭제하기 전까지 남습니다.</p>`);
+    <p class="muted">라운드는 시작하면 바로 여기에 저장되고, 입력할 때마다 자동으로 갱신됩니다. 필요 없는 라운드는 눌러서 「🗑️ 이 라운드 전체 삭제」. 🎲 오장게임 · 🤝 팀 업다운 기록이 있는 라운드. 내기 기록은 그날 정산용이라 따로 지울 수 있고, 스코어·샷 궤적은 라운드를 삭제하기 전까지 남습니다.</p>`);
 }
 function showBackup() {
   openSheet(`<h3>데이터 백업/복원</h3>
@@ -1850,7 +2011,7 @@ function tidyStaleRound(onOpen) {
 setTimeout(() => tidyStaleRound(true), 400);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') tidyStaleRound(false); });
 </script>
-<script src="ojang.js?v=34"></script>
+<script src="ojang.js?v=35"></script>
 <script src="updown.js?v=30"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="auth.js?v=21"></script>
