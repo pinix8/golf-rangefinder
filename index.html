@@ -127,6 +127,28 @@
   .holegrid div { background: #0d2016; border-radius: 8px; padding: 6px; font-size: 13px; }
   .muted { color: var(--muted); font-size: 12px; }
   /* 알림은 화면 위쪽(지도 위)에, 터치는 통과 — 알림이 떠 있는 동안 아래 버튼(타수·퍼트 등)이 먹통 되지 않게 */
+  /* 🎤 말로 기록 — 지도 오른쪽 아래 큰 주황 버튼, 처음 쓰기 전엔 깜빡임 + 안내 말풍선 */
+  #micFab { position: absolute; right: 12px; bottom: 14px; z-index: 1002; width: 70px; height: 70px; border-radius: 50%; padding: 0;
+    background: #ff9f1c; border: 3px solid #ffd08a; color: #1a1000; font-weight: 800; line-height: 1;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; box-shadow: 0 4px 14px rgba(0,0,0,.55); }
+  #micFab span { font-size: 30px; } #micFab small { font-size: 12px; margin-top: 2px; }
+  #micFab.first { animation: micPulse 1.4s infinite; }
+  #micFab.cont { background: #2f7d45; border-color: #7ee08a; color: #fff; animation: micPulseG 1.8s infinite; }   /* 계속 듣기 켜짐 */
+  #micFab.paused { background: #555; border-color: #999; color: #fff; animation: none; }
+  @keyframes micPulseG { 0% { box-shadow: 0 0 0 0 rgba(126,224,138,.7); } 70% { box-shadow: 0 0 0 16px rgba(126,224,138,0); } 100% { box-shadow: 0 0 0 0 rgba(126,224,138,0); } }
+  #micFab.listening { background: #e53935; border-color: #ff9a97; color: #fff; animation: micPulse 1s infinite; }
+  @keyframes micPulse { 0% { box-shadow: 0 0 0 0 rgba(255,159,28,.8); } 70% { box-shadow: 0 0 0 20px rgba(255,159,28,0); } 100% { box-shadow: 0 0 0 0 rgba(255,159,28,0); } }
+  #voiceTip { position: absolute; right: 92px; bottom: 34px; z-index: 1002; display: none; pointer-events: none; background: #ff9f1c; color: #1a1000;
+    font-weight: 800; font-size: 14px; padding: 7px 10px; border-radius: 10px; box-shadow: 0 2px 8px rgba(0,0,0,.5); }
+  /* 음성 확인 카드 — 듣는 중(파랑) / 알아들음·기록 완료(초록) / 못 알아들음(빨강) */
+  #voiceCard { position: absolute; left: 8px; right: 92px; bottom: 12px; z-index: 1003; display: none; pointer-events: none;
+    background: rgba(8,20,13,.96); border: 3px solid var(--accent); border-radius: 14px; padding: 9px 12px; font-size: 15px; line-height: 1.35; }
+  #voiceCard.listen { border-color: #4da3ff; } #voiceCard.fail { border-color: var(--bad); }
+  #voiceCard .vbig { display: block; font-size: 20px; font-weight: 800; margin-bottom: 3px; }
+  #voiceCard .heard { color: #ffd84d; font-weight: 800; }
+  #voiceCard small { color: var(--muted); }
+  .voicebtn { background: #ff9f1c !important; border-color: #ffd08a !important; color: #1a1000 !important; font-weight: 800; }
+  .voicebtn.listening { background: #e53935 !important; color: #fff !important; }
   #flowCard { position: absolute; left: 8px; right: 8px; bottom: 8px; z-index: 1001; display: none; background: rgba(10,25,17,.94);
     border: 1px solid var(--line); border-radius: 12px; padding: 6px 8px; font-size: 13px; cursor: pointer; }
   .shots, .lastshot { cursor: pointer; }
@@ -159,6 +181,9 @@
   <button class="fab" id="fitBtn" style="top:50px">⛳ 홀 보기</button>
   <button class="fab" id="endBtn" style="top:90px;display:none">🏁 끝내기</button>
   <button class="fab" id="photoBtn" style="top:130px;display:none">📷 샷 사진</button>
+  <button id="micFab" style="display:none" aria-label="말로 기록"><span>🎤</span><small>말하기</small></button>
+  <div id="voiceTip">처음 한 번 눌러 마이크 허용 ▶</div>
+  <div id="voiceCard"></div>
 </div>
 
 <div id="panel">
@@ -191,6 +216,7 @@
     <button id="undoBtn">↶ 취소</button>
   </div>
   <div class="actions" id="penRow">
+    <button id="micBtn" class="voicebtn" style="display:none;flex:1.5">🎤 말로 기록</button>
     <button id="obBtn" style="color:#ffb3a8">🚫 OB</button>
     <button id="hzBtn" style="color:#9fd4ff">💧 해저드</button>
   </div>
@@ -206,7 +232,7 @@
 
 // ---------- 저장소 ----------
 const KEY = 'golfRangefinder.v1';
-const APP_VER = 'v52';   // sw.js CACHE 버전과 함께 올림 — 메뉴 하단에 표시(휴대폰에 새 버전이 받아졌는지 확인용)
+const APP_VER = 'v53';   // sw.js CACHE 버전과 함께 올림 — 메뉴 하단에 표시(휴대폰에 새 버전이 받아졌는지 확인용)
 const store = load();
 function load() {
   try {
@@ -283,6 +309,7 @@ function startGps() {
     const raw = [pos.coords.latitude, pos.coords.longitude];
     meAccM = pos.coords.accuracy;
     if (meAccM <= 60) samples.push({ p: raw, acc: meAccM, t: Date.now() });
+    logTrack(raw, meAccM);
     while (samples.length && Date.now() - samples[0].t > 10000) samples.shift();
     // 실시간 위치: 최근 4초 측정 중 현재 위치와 일치하는(정지 상태) 것만 평균 → 숫자 흔들림 감소, 걷는 중엔 최신값
     const recent = samples.filter(s => Date.now() - s.t <= 4000 && haversine(s.p, raw) <= Math.max(meAccM, 3));
@@ -298,10 +325,43 @@ function startGps() {
     setBadge(err.code === 1 ? '위치권한 거부' : 'GPS 오류', 'bad');
   }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
 }
+// 최근 20분 이동 기록(3초 간격) — 티샷 위치를 안 누른 홀에서 티 위치 추정(estimateTee)에 사용
+const track = [];
+function logTrack(p, acc) {
+  const t = Date.now();
+  if (acc > 25 || (track.length && t - track[track.length - 1].t < 3000)) return;
+  track.push({ p, t });
+  while (track.length && t - track[0].t > 20 * 60000) track.shift();
+}
+// 지금 위치에서 40~600m 떨어진 곳 중 가장 최근에 30초 넘게 머문 곳(반경 12m) = 티에서 차례를 기다리며 선 자리로 봄
+function estimateTee(here) {
+  if (!here) return null;
+  const now = Date.now(), cl = [];
+  let cur = null;
+  track.filter(s => now - s.t <= 15 * 60000).forEach(s => {
+    if (cur && haversine(cur.p0, s.p) <= 12) { cur.pts.push(s); cur.last = s.t; }
+    else { cur = { p0: s.p, pts: [s], first: s.t, last: s.t }; cl.push(cur); }
+  });
+  for (let i = cl.length - 1; i >= 0; i--) {
+    const c = cl[i];
+    if (c.last - c.first < 30000) continue;
+    const p = [c.pts.reduce((a, s) => a + s.p[0], 0) / c.pts.length, c.pts.reduce((a, s) => a + s.p[1], 0) / c.pts.length], d = haversine(p, here);
+    if (d >= 40 && d <= 600) return { p, t: c.last };
+  }
+  return null;
+}
 function setBadge(t, cls) { const b = document.getElementById('gpsBadge'); b.textContent = t; b.className = 'gps ' + cls; }
 
-// 샷 위치 확정: 3~8초 측정(측정 5회 이상·정확도 5m 이내면 3초에 종료) → 튄 값 제거 후 가중 평균
+// 샷 위치 확정: 보통 1~2초. GPS는 계속 받고 있으므로 버튼·말 「직전」에 같은 자리에 서 있던 동안의 측정도 함께 씀
+// (최근 6초 중 가장 최근 위치에서 5m 안에 연속으로 머문 것 = 공 앞에 선 뒤의 측정, 걸어오던 측정은 제외)
+//  → 측정 3회 이상·정확도 8m 이내면 1초, 2회 이상이면 2초, GPS가 나쁘면 최대 5초. 튄 값 제거 후 가중 평균
 let measuring = false;
+function stillSamples(t0) {
+  const s = samples.filter(x => x.t >= t0 - 6000); if (!s.length) return [];
+  const last = s[s.length - 1].p, out = [];
+  for (let i = s.length - 1; i >= 0; i--) { if (haversine(s[i].p, last) > 5) break; out.unshift(s[i]); }
+  return out;
+}
 function stablePosition() {
   return new Promise(resolve => {
     if (!me || measuring) { resolve(null); return; }
@@ -309,9 +369,9 @@ function stablePosition() {
     const t0 = Date.now();
     const tick = () => {
       const el = Date.now() - t0;
-      const pts = samples.filter(s => s.t >= t0 - 1000);
+      const pts = stillSamples(t0);
       const f = fusePoints(pts);
-      const done = el >= 8000 || (el >= 3000 && pts.length >= 5 && f && f.best <= 5);
+      const done = el >= 5000 || (el >= 1000 && pts.length >= 3 && f && f.best <= 8) || (el >= 2000 && pts.length >= 2);
       if (!done) {
         toast(`📡 위치 측정 중… 움직이지 마세요 (${pts.length}회${f ? ` · ±${Math.round(f.acc)}m` : ''})`, 1200);
         setTimeout(tick, 500); return;
@@ -727,39 +787,55 @@ map.on('click', e => {
 });
 
 // ---------- 샷 기록 ----------
-document.getElementById('teeBtn').addEventListener('click', async () => {
-  if (!course()) { openMenu(); return; }
+// voice: 음성 명령에서 호출 — 확인창 없이 진행(말한 내용이 곧 확인). 결과 문장을 돌려줌(음성 안내용), 실패면 null
+async function recordTee(voice) {
+  if (!course()) { openMenu(); return null; }
   const r = holeRec();
-  if (r.shots.length && !confirm('이 홀의 샷 기록을 지우고 티 위치를 다시 잡을까요?')) return;
-  if (!me) { toast('GPS 신호 대기 중'); return; }
+  if (r.shots.length && !voice && !confirm('이 홀의 샷 기록을 지우고 티 위치를 다시 잡을까요?')) return null;
+  if (!me) { toast('GPS 신호 대기 중'); return null; }
   const s = await stablePosition();
-  if (!s) return;
+  if (!s) return null;
   r.shots = [{ p: s.p, acc: s.acc, t: Date.now() }];
   if (!holeDef().tee) holeDef().tee = s.p;
   autoStrokes(r); save(); render();
   const pin = pinPoint();
-  toast(`티 위치 기록 (±${Math.round(s.acc)}m)` + (pin ? ` · 핀까지 ${fmt(haversine(s.p, pin))}${unitLbl()}` : ''), 3000);
-});
-document.getElementById('shotBtn').addEventListener('click', async () => {
-  if (!course()) { openMenu(); return; }
+  toast(`${voice ? `${holeIdx() + 1}번홀 ` : ''}티 위치 기록 (±${Math.round(s.acc)}m)` + (pin ? ` · 핀까지 ${fmt(haversine(s.p, pin))}${unitLbl()}` : ''), 3000);
+  return `${holeIdx() + 1}번홀 티샷 위치 기록` + (pin ? `. 핀까지 ${fmt(haversine(s.p, pin))}${unitLbl()}` : '');
+}
+// 티 위치를 모를 때(티샷 위치를 안 누르고 공 있는 곳에서 바로 기록): 등록된 티 → (음성) 최근 GPS 이동 기록에서 오래 머문 곳 추정
+function teeForShot(voice) {
+  const h = holeDef();
+  if (h.tee && (voice || confirm('티샷 위치가 기록되지 않았습니다.\n등록된 티잉그라운드 위치에서 친 것으로 보고 거리를 계산할까요?'))) return { p: h.tee, acc: 0, t: Date.now(), reg: true };
+  if (voice && !h.tee) { const e = estimateTee(me); if (e) return { p: e.p, acc: 15, t: e.t, est: true }; }
+  return null;
+}
+async function recordShot(voice) {
+  if (!course()) { openMenu(); return null; }
   const r = holeRec();
+  let teeNote = '', added = false;
   if (!r.shots.length) {
-    if (!holeDef().tee || !confirm('티샷 위치가 기록되지 않았습니다.\n등록된 티잉그라운드 위치에서 친 것으로 보고 거리를 계산할까요?')) {
-      toast('티잉그라운드에서 먼저 「티샷 위치」를 누르세요', 2500); return;
+    const t = teeForShot(voice);
+    if (!t) {
+      toast(voice ? '티 위치를 모릅니다 — 티에서 「티샷」이라고 말하거나 「⛳ 티샷 위치」를 누른 뒤 기록하세요' : '티잉그라운드에서 먼저 「티샷 위치」를 누르세요', 4000);
+      return null;
     }
-    r.shots = [{ p: holeDef().tee, acc: 0, t: Date.now(), reg: true }];
+    r.shots = [t]; added = true;
+    if (t.est) teeNote = ' · 티 위치는 GPS 이동 기록으로 추정';
   }
-  if (!me) { toast('GPS 신호 대기 중'); return; }
+  if (!me) { if (added) r.shots = []; toast('GPS 신호 대기 중'); return null; }
   const s = await stablePosition();
-  if (!s) return;
+  if (!s) { if (added) r.shots = []; return null; }
   const prev = r.shots[r.shots.length - 1].p;
   r.shots.push({ p: s.p, acc: s.acc, t: Date.now() });
   autoStrokes(r); save(); render();
-  const pin = pinPoint(), g = holeDef().green;
-  toast(`${shotNums(r.shots)[r.shots.length - 1]}샷 ${fmt(haversine(prev, s.p))}${unitLbl()} 날아감` + (pin ? ` · 핀까지 남은 ${fmt(haversine(s.p, pin))}${unitLbl()}` : ''), 3500);
+  const pin = pinPoint(), g = holeDef().green, n = shotNums(r.shots)[r.shots.length - 1], fly = fmt(haversine(prev, s.p));
+  toast(`${n}샷 ${fly}${unitLbl()} 날아감` + (pin ? ` · 핀까지 남은 ${fmt(haversine(s.p, pin))}${unitLbl()}` : '') + teeNote, teeNote ? 5000 : 3500);
   // 온그린 지점을 기록하면 티부터 그린까지 날아온 궤적 전체를 지도에 맞춰 보여 줌
   if (g && g.c && haversine(s.p, g.c) <= greenRadius(g)) fitTrack([...r.shots.map(x => x.p), ...(pin ? [pin] : [])]);
-});
+  return `${n}샷 ${fly}${unitLbl()}` + (pin ? `. 핀까지 ${fmt(haversine(s.p, pin))}${unitLbl()}` : '') + `. 다음은 ${shotsStrokes(r.shots) + 1}타째` + (teeNote ? '. 티 위치는 추정입니다' : '');
+}
+document.getElementById('teeBtn').addEventListener('click', () => recordTee(false));
+document.getElementById('shotBtn').addEventListener('click', () => recordShot(false));
 document.getElementById('undoBtn').addEventListener('click', () => {
   const r = holeRec(); if (!r || !r.shots.length) return;
   const last = r.shots[r.shots.length - 1];
@@ -794,16 +870,18 @@ function penReplay(kind) {
   (last.rep = last.rep || []).push(kind);
   autoStrokes(r); save(); closeSheet(); render();
   toast(`${PEN_NAME[kind]} +1벌타 · 같은 자리에서 ${shotsStrokes(r.shots) + 1}타째`, 3500);
+  return `${PEN_NAME[kind]} 1벌타. 같은 자리에서 ${shotsStrokes(r.shots) + 1}타째`;
 }
 async function penMove(kind) {
   const r = holeRec(); closeSheet();
-  if (!me) { toast('GPS 신호 대기 중'); return; }
-  const s = await stablePosition(); if (!s) return;
+  if (!me) { toast('GPS 신호 대기 중'); return null; }
+  const s = await stablePosition(); if (!s) return null;
   const add = kind === 'ob' ? 2 : 1, label = kind === 'ob' ? (r.shots.length === 1 ? 'OB티' : 'OB 드롭') : '해저드 드롭';
   r.shots.push({ p: s.p, acc: s.acc, t: Date.now(), pen: { kind, add, label } });
   autoStrokes(r); save(); render();
   const pin = pinPoint();
   toast(`${PEN_NAME[kind]} +${add}벌타 · ${label}에서 ${shotsStrokes(r.shots) + 1}타째` + (pin ? ` · 핀까지 ${fmt(haversine(s.p, pin))}${unitLbl()}` : ''), 3500);
+  return `${PEN_NAME[kind]} ${add}벌타. ${label}에서 ${shotsStrokes(r.shots) + 1}타째` + (pin ? `. 핀까지 ${fmt(haversine(s.p, pin))}${unitLbl()}` : '');
 }
 document.getElementById('obBtn').addEventListener('click', () => penSheet('ob'));
 document.getElementById('hzBtn').addEventListener('click', () => penSheet('hz'));
@@ -1021,6 +1099,7 @@ function openMenu() {
     <button data-act="courses">🗺️ 코스 관리 (${canEdit() ? '파·' : ''}그린 위치)</button>
     <button data-act="history">📚 지난 라운드</button>
     <button data-act="autoHole">🔄 홀 자동 넘김 (GPS): <b>${autoHoleOn() ? '켜짐' : '꺼짐'}</b> <span class="muted">· 그린·티 위치가 등록된 홀에서 동작</span></button>
+    ${window.GolfVoice ? GolfVoice.menuHtml() : ''}
     <button data-act="tapDebug">🔧 터치 점검 ${tapDebug ? '끄기' : '(버튼이 안 눌릴 때)'}</button>
     <button data-act="unit">📏 단위: ${store.unit === 'm' ? '미터(m)' : '야드(yd)'} → 변경</button>
     <button data-act="backup">💾 데이터 백업/복원</button>
@@ -1067,6 +1146,7 @@ box.addEventListener('click', e => {
   else if (a === 'flowHole') { if (flowCtx) flowSheet(flowCtx.rd, flowCtx.c, flowCtx.hi, +id); }
   else if (a === 'holeImgSave') { if (flowCtx) saveHoleImg(flowCtx.rd, flowCtx.c, +id); }
   else if (a === 'photos') openPhotos();
+  else if (window.GolfVoice && GolfVoice.onAct(a, id)) { /* 음성 설정 */ }
   else if (a === 'unit') { store.unit = store.unit === 'm' ? 'yd' : 'm'; save(); render(); openMenu(); }
   else if (a === 'backup') showBackup();
   else if (a === 'newCourse') newCourse();
@@ -1560,7 +1640,7 @@ function applyNines(fk, bk) {   // 라운드 중 출발 코스 바꾸기 — 라
   toast(`⛳ ${c.nines[fk].label} 출발로 바꿨습니다 (${c.nines[fk].label} → ${c.nines[bk].label})`, 3000);
 }
 function greenCount(id) { return store.courses[id].holes.filter(h => h.green && h.green.c).length; }
-// 쉬고 있는 라운드 = 기록이 하나도 없거나, 마지막 기록 후 3시간 경과·날짜 변경(종료를 깜빡한 경우)
+// 쉬고 있는 라운드 = 기록이 하나도 없거나, 마지막 기록 후 3시간 경과(종료를 깜빡한 경우, 날짜 바뀜은 안 봄 — 야간 라운드)
 // → 앱을 열면 첫 화면(골프장 검색)을 보여 주고, 새 라운드 시작 시 기록이 있으면 자동 저장
 const IDLE_MS = 3 * 3600 * 1000;
 // 기록 있는 홀: 내 타수·퍼트·샷 위치, 또는 내기 게임(오장 타수·업다운 결과)만 넣은 홀도 포함
@@ -1582,9 +1662,10 @@ function syncLive() {
 function dropLive() { const k = liveHistIdx(); if (k >= 0) store.history.splice(k, 1); }
 function roundIsStale() {
   const rd = round(); if (!rd) return false;
-  if (!roundPlayed(rd)) return true;
+  // 기록이 아직 없는 새 라운드는 시작 1시간 안이면 진행 중(티샷 전·첫 홀 중) — 예전엔 바로 「쉬는 라운드」로 봐서 화면을 켤 때마다 시작 화면이 떴음
+  if (!roundPlayed(rd)) { const t0 = Date.parse(rd.date); return Date.now() - t0 > 3600000; }
   const last = rd.touched || Date.parse(rd.date);
-  return Date.now() - last > IDLE_MS || new Date(last).toDateString() !== new Date().toDateString();
+  return Date.now() - last > IDLE_MS;   // 날짜 바뀜은 보지 않음 — 자정 넘는 야간 라운드가 끊기지 않게
 }
 function archiveStaleRound() {   // 라운드 닫기 — 기록은 이미 「지난 라운드」에 있음 (기록이 하나도 없는 빈 라운드만 지움)
   const rd = round(); if (!rd) return;
@@ -1998,7 +2079,7 @@ document.addEventListener('visibilitychange', keepAwake);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 
 repairRound(); startGps(); keepAwake(); render(); fitHole();
-// 앱을 열거나(새로 실행) 백그라운드에서 다시 돌아왔을 때: 쉬고 있는 라운드(3시간 기록 없음·날짜 바뀜)는
+// 앱을 열거나(새로 실행) 백그라운드에서 다시 돌아왔을 때: 쉬고 있는 라운드(3시간 기록 없음)는
 // 뒤에 남겨 두지 않고 정리 — 기록 있으면 「지난 라운드」에 저장, 시작만 하고 1시간 지난 빈 라운드는 버림 → 깨끗한 첫 화면
 function tidyStaleRound(onOpen) {
   const rd = round();
@@ -2006,13 +2087,20 @@ function tidyStaleRound(onOpen) {
     if (sheet.classList.contains('show')) closeSheet();
     archiveStaleRound(); render();
   }
-  if ((onOpen || !round() || roundIsStale()) && !sheet.classList.contains('show')) openHome();
+  // 진행 중 라운드는 앱을 새로 열어도(휴대폰이 화면 꺼진 사이 앱을 닫았다 다시 연 경우 포함) 시작 화면 없이 그 홀 화면 그대로
+  if (round() && !roundIsStale()) {
+    if (onOpen) toast(`⛳ 진행 중 라운드 이어서 — ${holeIdx() + 1}번홀 · 끝내려면 🏁 끝내기, 시작 화면은 ☰ 메뉴`, 3500);
+    if (window.GolfVoice) GolfVoice.onResume();
+    return;
+  }
+  if (!sheet.classList.contains('show')) openHome();
 }
 setTimeout(() => tidyStaleRound(true), 400);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') tidyStaleRound(false); });
 </script>
 <script src="ojang.js?v=35"></script>
 <script src="updown.js?v=30"></script>
+<script src="voice.js?v=53"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="auth.js?v=21"></script>
 </body>
