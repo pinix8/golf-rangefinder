@@ -339,7 +339,7 @@
     else if (cmd.act === 'rep') {
       pre = mv(false);
       if (!r0().shots.length && !(await recordTee(true))) return null;   // 티샷 OB 후 티에서 다시 → 지금 선 곳이 티
-      msg = penReplay(cmd.kind);
+      msg = `${holeIdx() + 1}번홀 ` + penReplay(cmd.kind);
     } else if (cmd.act === 'move') {
       pre = mv(false);
       let added = false;
@@ -356,7 +356,7 @@
       card('ok', `<span class="vbig">✅ 확인했습니다 — ${cmd.kind === 'ob' ? 'OB' : '해저드'}</span>어떻게 칠지 말해 주세요: 「이곳은 ${nm}티야」 또는 「${nm}로 다시 치고 있어」`, 9000);
       say(`${nm}티에서 치면 이곳은 ${nm}티야, 같은 자리에서 다시 치면 ${nm}로 다시 치고 있어, 라고 말해 주세요`, () => { if (listening) relisten = true; else listen(true); });   // 지금 듣기가 끝난 뒤 다시 듣기
       return;
-    } else if (cmd.act === 'undo') msg = undoLast();
+    } else if (cmd.act === 'undo') msg = `${holeIdx() + 1}번홀 ` + undoLast();
     else if (cmd.act === 'score') msg = setScore(cmd);
     else if (cmd.act === 'puttLog') msg = setPuttLog(cmd);
     else if (cmd.act === 'green') msg = await setGreenHere(cmd.key);
@@ -367,7 +367,7 @@
       if (r.strokes && r.strokes < r.putts) r.strokes = r.putts;
       autoStrokes(r); save(); render();
       const d = r.strokes ? r.strokes - ppar : null;
-      msg = `${explicit ? `${pi + 1}번홀 ` : ''}퍼트 ${cmd.n}` + (r.strokes ? `. ${pi + 1}번홀 ${r.strokes}타, ${d === 0 ? '파' : d < 0 ? `${-d}언더` : `${d}오버`}` : '');
+      msg = `${pi + 1}번홀 퍼트 ${cmd.n}` + (r.strokes ? `. ${r.strokes}타, ${d === 0 ? '파' : d < 0 ? `${-d}언더` : `${d}오버`}` : '');   // 홀 번호는 항상 맨 앞
       toast(`🎤 ${msg.replace(/\. /g, ' · ')}`, 3000);
     }
     if (cmd.act === 'shot' && !msg && !r0().shots.length && !holeDef().tee) return { fail: '티 위치를 모릅니다. 티에서 티샷이라고 말해 주세요' };
@@ -428,7 +428,7 @@
         }
         vlog(a, res);
         card('ok', `<span class="vbig">✅ 기록 완료</span>${esc(res.replace(/\. /g, ' · '))}`, 6000);
-        say((gps ? '기록 완료. ' : '확인했습니다. ') + res);
+        say((gps ? '기록 완료. ' : '') + res);   // 홀 번호가 맨 처음 들리게 (위치 없는 명령은 「확인했습니다」 생략)
       }).catch(e => { vlog(a, '오류 — ' + (e && e.message)); card(''); reportError(e); });
       return;
     }
