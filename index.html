@@ -236,7 +236,7 @@
 
 // ---------- 저장소 ----------
 const KEY = 'golfRangefinder.v1';
-const APP_VER = 'v54';   // sw.js CACHE 버전과 함께 올림 — 메뉴 하단에 표시(휴대폰에 새 버전이 받아졌는지 확인용)
+const APP_VER = 'v55';   // sw.js CACHE 버전과 함께 올림 — 메뉴 하단에 표시(휴대폰에 새 버전이 받아졌는지 확인용)
 const store = load();
 function load() {
   try {
@@ -1844,10 +1844,19 @@ function shotFlowSvg(rec, hd) {
   shots.forEach((sh, i) => { if (repCount(sh) && i <= xs.length - 1) s += `<text x="${xs[i]}" y="${ys[i] + 24}" fill="#ff9d8a" font-size="10" font-weight="700" text-anchor="middle">${repText(sh)}</text>`; });
   const cupX = W - 34, cupY = 76, left = pin ? haversine(last, pin) : null;
   s += `<rect x="${cupX - 22}" y="${cupY - 11}" width="44" height="22" rx="5" fill="#ffd76a"/><text x="${cupX}" y="${cupY + 4.5}" fill="#3a2a00" font-size="12" font-weight="700" text-anchor="middle">홀컵</text>`;
-  const note = [rec.putts ? `퍼트 ${rec.putts}` : '', onGreen && left != null ? `핀 ${fmt(left)}${unitLbl()}` : ''].filter(Boolean).join(' · ');
+  const note = [puttText(rec), onGreen && left != null ? `핀 ${fmt(left)}${unitLbl()}` : ''].filter(Boolean).join(' · ');
   if (!onGreen) s += arrow(xs[n], ys[n], cupX, cupY, left != null ? `남은 ${fmt(left)}${unitLbl()}` : '', true);
-  if (note) s += `<text x="${gx + (W - 4 - gx) / 2}" y="102" fill="#ffe9a8" font-size="11" font-weight="600" text-anchor="middle">${note}</text>`;
+  if (note) s += /①/.test(note)   // 퍼트 거리까지 있으면 길어서 오른쪽 끝에 맞춰 아래줄에
+    ? `<text x="${W - 6}" y="108" fill="#ffe9a8" font-size="11" font-weight="600" text-anchor="end">${note}</text>`
+    : `<text x="${gx + (W - 4 - gx) / 2}" y="102" fill="#ffe9a8" font-size="11" font-weight="600" text-anchor="middle">${note}</text>`;
   return s + labels + '</svg>';
+}
+// 퍼트 표시: 말로 거리까지 기록했으면 「퍼트 ① 18m → ② 1.5m 홀인」 (퍼트 수가 거리 목록과 맞을 때만 — 버튼으로 퍼트 수를 바꾸면 숫자만)
+const puttM = m => store.unit === 'yd' ? `${String(Math.round(m * 1.0936 * (m < 9 ? 10 : 1)) / (m < 9 ? 10 : 1))}yd` : `${m < 10 ? String(Math.round(m * 10) / 10) : Math.round(m)}m`;
+function puttText(rec) {
+  const L = rec.puttLog, ok = L && L.list && L.list.length && L.list[L.list.length - 1].n === rec.putts;
+  if (!ok) return rec.putts ? `퍼트 ${rec.putts}` : '';
+  return '퍼트 ' + L.list.map(x => `${'①②③④⑤⑥'[x.n - 1] || x.n} ${puttM(x.m)}`).join(' → ') + (L.end === 'in' ? ' 홀인' : L.end === 'ok' ? ' OK' : '');
 }
 // 퍼트도 직접 타수도 없이 샷 위치만 있는 홀 = 덜 끝난 홀 → 「1타 홀인원」처럼 보이지 않게 「1타까지 기록 · 퍼트 없음」
 const holeUnfinished = rec => rec.strokes && !rec.manual && !rec.putts;
@@ -1957,7 +1966,7 @@ function isBlankTile(img) {
 const holeImgCache = new Map();
 async function holeImageURL(rec, hd, meta) {   // meta: { i, course, date } → dataURL(jpeg) 또는 null
   if (/jsdom/i.test(navigator.userAgent) || !rec || rec.shots.length < 2) return null;
-  const key = JSON.stringify([meta.i, meta.date, rec.shots.map(s => [s.p, s.pen, s.rep]), rec.putts, rec.strokes, rec.pin, hd.green, hd.par, store.unit]);
+  const key = JSON.stringify([meta.i, meta.date, rec.shots.map(s => [s.p, s.pen, s.rep]), rec.putts, rec.puttLog, rec.strokes, rec.pin, hd.green, hd.par, store.unit]);
   if (holeImgCache.has(key)) return holeImgCache.get(key);
   const W = IMG_W, H = IMG_H, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const ctx = cv.getContext('2d'); if (!ctx) return null;
@@ -2026,7 +2035,7 @@ async function holeImageURL(rec, hd, meta) {   // meta: { i, course, date } → 
     boxes.push([x + at[0] - w / 2, y + at[1] - h / 2, w, h]); tag(x + at[0], y + at[1], text, bg, fg, size);
   };
   if (pin) {
-    const q = L.toScreen(pin), txt = [rec.putts ? `퍼트 ${rec.putts}` : '', left != null ? (onGreen ? `핀 ${fmt(left)}${unitLbl()}` : `남은 ${fmt(left)}${unitLbl()}`) : ''].filter(Boolean).join(' · ');
+    const q = L.toScreen(pin), txt = [/①/.test(puttText(rec)) ? '' : puttText(rec), left != null ? (onGreen ? `핀 ${fmt(left)}${unitLbl()}` : `남은 ${fmt(left)}${unitLbl()}`) : ''].filter(Boolean).join(' · ');
     boxes.push([q[0] - 3, q[1] - 36, 30, 40]);   // 깃발
     place(q[0], q[1], [[0, -52], [0, 30]], '홀컵', '#ffd76a', '#3a2a00', 17);
     if (txt) place(q[0], q[1], [[0, 28], [0, 54], [-70, 28], [0, -80]], txt, 'rgba(0,0,0,.75)', '#ffe9a8', 17);
@@ -2038,6 +2047,8 @@ async function holeImageURL(rec, hd, meta) {   // meta: { i, course, date } → 
     const a = P[k - 1], b = P[k], d = haversine(shots[k - 1], shots[k]);
     place((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, [[0, -18], [0, 18], [0, -40], [0, 40]], legText(rec.shots, k), rec.shots[k].pen ? 'rgba(168,56,44,.9)' : 'rgba(0,0,0,.72)', '#fff', 21);
   }
+  // 퍼트 거리(말로 기록) — 길어서 홀컵 옆이 아니라 왼쪽 아래 띠로
+  { const pt = puttText(rec); if (/①/.test(pt)) { ctx.font = `700 19px ${F}`; const w = ctx.measureText('⛳ ' + pt).width + 14; tag(10 + w / 2, H - 42, '⛳ ' + pt, 'rgba(0,0,0,.8)', '#ffe9a8', 19); } }
   // 3) 위 제목줄·아래 출처
   const par = hd.par, st = rec.strokes;
   ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(0, 0, W, 44);
@@ -2201,7 +2212,7 @@ document.addEventListener('visibilitychange', () => {
 </script>
 <script src="ojang.js?v=35"></script>
 <script src="updown.js?v=30"></script>
-<script src="voice.js?v=54"></script>
+<script src="voice.js?v=55"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="auth.js?v=21"></script>
 </body>

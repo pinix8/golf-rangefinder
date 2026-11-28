@@ -24,7 +24,10 @@
   function norm(raw) {
     return String(raw || '').toLowerCase()
       .replace(/o\s*\.?\s*b\b/g, '오비').replace(/아웃\s*오브\s*바운[즈드스]?/g, '오비')
-      .replace(/tee\s*shot|tee/g, '티샷').replace(/[\s.,!?~'"]/g, '');
+      .replace(/tee\s*shot|tee/g, '티샷')
+      .replace(/(\d)\s*\.\s*(\d)/g, '$1점$2')   // 「1.5m」 소수점은 「점」으로 (퍼트 거리)
+      .replace(/(\d)\s+(?=\d)/g, '$1/')           // 「18 2퍼팅」처럼 숫자끼리 붙지 않게
+      .replace(/[\s.,!?~'"]/g, '');
   }
   // 호출어(기본 「어플」, ☰에서 바꿈) — 문장 맨 앞만. 인식기가 「앱」으로 적어도 인정, 부르는 말 「어플아」·뒤 야/아/요도
   const HOLE_NUM = { 일: 1, 이: 2, 삼: 3, 사: 4, 오: 5, 육: 6, 륙: 6, 칠: 7, 팔: 8, 구: 9 };
@@ -52,6 +55,25 @@
     }
     return { wake: false, rest: t };
   }
+  // 퍼트 거리 기록: 「1퍼팅 18m 2퍼팅 1.5m 홀인」「1퍼팅 9m 2퍼팅 1m 3퍼팅 0.5m 컨시드(오케이)」 「보기 1퍼트 6미터 2퍼트 50센치 홀인」
+  //  → { act: 'puttLog', list: [{ n, m }], putts, end: 'in'|'ok'|null, score? } — 거리가 하나도 없으면 null(기존 「투 퍼트」로)
+  const PUTT_N = { 일: 1, 원: 1, 한: 1, 첫: 1, 이: 2, 투: 2, 두: 2, 삼: 3, 쓰리: 3, 세: 3, 사: 4, 포: 4, 네: 4, 오: 5, 다섯: 5 };
+  function parsePuttLog(t) {
+    let s = t.replace(/컨시드|컨시|오케이|ok|오키|기브|김미/g, '@ok').replace(/홀인|홀컵인|홀아웃|들어갔어|들어갔다|들어갔음|들어감|넣었어|성공/g, '@in');
+    const re = /(\d|다섯|쓰리|일|원|한|첫|이|투|두|삼|세|사|포|네|오)(?:번째|번|째)?(?:퍼팅|퍼트|퍼터)(?:은|는|이|가|에서|거리|때)?(\d+(?:점\d+)?)(m|미터|메타|메다|센치|센티|cm)?/g;
+    const list = []; let m;
+    while ((m = re.exec(s))) {
+      const n = /\d/.test(m[1]) ? +m[1] : PUTT_N[m[1]];
+      let d = parseFloat(m[2].replace('점', '.')); if (/센|cm/.test(m[3] || '')) d /= 100;
+      if (n >= 1 && n <= 6 && d > 0 && d < 80) list.push({ n, m: Math.round(d * 10) / 10 });
+    }
+    if (!list.length) return null;
+    list.sort((a, b) => a.n - b.n);
+    const end = /@ok/.test(s) ? 'ok' : /@in/.test(s) ? 'in' : null;
+    const rest = s.replace(re, '').replace(/@ok|@in|\//g, '').replace(/^(?:최종|스코어)+/, '').replace(/(?:로|으로|하고|그리고|해서|마무리|기록|했어|야|요)+$/, '');
+    const sc = rest ? parseScore(rest) : null;
+    return { act: 'puttLog', list, putts: list[list.length - 1].n, end, ...(sc ? { score: sc } : {}) };
+  }
   function parseVoice(raw) {
     const t = splitWake(raw).rest;   // 「어플 여기야」도 「여기야」로
     if (!t) return null;
@@ -70,6 +92,7 @@
         return null;
       }
     }
+    const pl = parsePuttLog(t); if (pl) return pl;
     const pm = t.match(/(\d|다섯|하나|한|원|두|둘|투|세|셋|쓰리|네|넷|포)(?:번|개)?퍼(?:트|터|팅)(?:로|으로)?/) || t.match(/퍼(?:트|터|팅)(\d|다섯|하나|한|원|두|둘|투|세|셋|쓰리|네|넷|포|일|이|삼|사|오)(?:번|개)?/);
     const putts = pm ? (/\d/.test(pm[1]) ? +pm[1] : NUM[pm[1]]) : null;
     // 홀 최종 스코어: 「트리플 쓰리퍼트」「보기 투퍼트」「6타 2퍼트」「파」 — 퍼트 부분을 뺀 나머지가 스코어 이름일 때
@@ -104,7 +127,7 @@
     return null;
   }
   root.parseVoice = parseVoice;
-  if (typeof module !== 'undefined' && module.exports) module.exports = { parseVoice, norm, splitWake, setWakeWord };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { parseVoice, norm, splitWake, setWakeWord, parsePuttLog };
   if (typeof document === 'undefined' || typeof store === 'undefined') return;
 
   // ---------- 화면 쪽 ----------
@@ -196,7 +219,7 @@
   function actLabel(c) {
     const pn = c.kind === 'ob' ? 'OB' : '해저드';
     return { tee: '⛳ 티샷 위치 기록', shot: c.on ? '⛳ 온그린 — 공 위치 기록' : '● 공 위치(샷) 기록', move: c.kind === 'ob' ? '🚫 OB티로 옮김 (2벌타)' : '💧 해저드 — 옮겨서 침 (1벌타)',
-      rep: `🔁 ${pn} — 같은 자리에서 다시 (1벌타)`, askPen: `${pn} — 어떻게 칠지 다시 물어봄`, putts: `퍼트 ${c.n}`, score: '📋 홀 스코어 입력',
+      rep: `🔁 ${pn} — 같은 자리에서 다시 (1벌타)`, askPen: `${pn} — 어떻게 칠지 다시 물어봄`, putts: `퍼트 ${c.n}`, puttLog: `⛳ 퍼트 ${c.putts}개 · 거리 기록`, score: '📋 홀 스코어 입력',
       green: c.key === 'c' ? '⛳ 그린 중앙 등록' : `⛳ 그린 ${c.key === 'f' ? '앞' : '뒤'} 끝 등록`, next: '▶ 다음 홀', prev: '◀ 이전 홀', goto: `⛳ ${c.hole}번홀로 이동`, undo: '↶ 마지막 기록 취소', help: '사용법' }[c.act] || c.act;
   }
   // 음성 안내: 화면 글자(m·OB·n샷)를 읽기 좋은 말로
@@ -256,6 +279,18 @@
     toast(`🎤 ${idx + 1}번홀 ${nm} · ${n}타${cmd.putts != null ? ` · ${r.putts}퍼트` : ''} 기록 — 다음 홀 티에서 「티샷」하면 자동으로 넘어갑니다`, 4000);
     return msg;
   }
+  // 퍼트 거리 기록 → 퍼트 수 + 홀 사진에 「퍼트 ① 18m → ② 1.5m 홀인」. 스코어를 같이 말하면 타수도
+  function setPuttLog(cmd) {
+    const idx = cmd.hole != null ? cmd.hole - 1 : holeIdx(), r = round().holes[idx], par = course().holes[idx].par;
+    r.puttLog = { list: cmd.list, end: cmd.end }; r.putts = cmd.putts;
+    if (cmd.score) { const sc = cmd.score; r.strokes = sc.n != null ? sc.n : sc.par2 ? par * 2 : par + sc.d; r.manual = true; if (r.strokes < r.putts) r.strokes = r.putts; }
+    else if (r.manual && r.strokes) { if (r.strokes < r.putts) r.strokes = r.putts; }
+    else autoStrokes(r);
+    save(); render();
+    const txt = puttText(r);
+    toast(`🎤 ${idx + 1}번홀 ${txt}`, 4000);
+    return `${idx + 1}번홀 퍼트 ${r.putts}개 기록. ${txt.replace(/^퍼트 /, '').replace(/[①-⑥] /g, '').replace(/ → /g, ', ')}` + (r.strokes ? `. ${r.strokes}타 ${r.strokes === 1 ? '홀인원' : SCORE_NAME(r.strokes - par)}` : '');
+  }
   // 그린 위에 서서 「이곳이 그린이야」 → 지금 위치(1~2초 측정)를 이 홀 그린 중앙으로. 다른 홀 그린 같으면 확인
   async function setGreenHere(key) {
     const h = holeDef();
@@ -298,7 +333,7 @@
     const r0 = () => holeRec();
     // 홀 번호를 말했으면: 스코어·퍼트는 그 홀에 바로(화면 이동 없이), 나머지는 그 홀로 옮긴 뒤 실행 — 자동 다음 홀 넘김은 안 함
     const explicit = cmd.hole != null, mv = f => explicit ? '' : moveOnIfDone(f);
-    if (explicit && !['score', 'putts', 'goto'].includes(cmd.act) && cmd.hole - 1 !== holeIdx()) { goHole(cmd.hole - 1 - holeIdx()); pre = `${cmd.hole}번홀. `; }
+    if (explicit && !['score', 'putts', 'puttLog', 'goto'].includes(cmd.act) && cmd.hole - 1 !== holeIdx()) { goHole(cmd.hole - 1 - holeIdx()); pre = `${cmd.hole}번홀. `; }
     if (cmd.act === 'tee') { pre = mv(true); msg = await recordTee(true); }
     else if (cmd.act === 'shot') { pre = mv(false); msg = await recordShot(true, cmd.on); }
     else if (cmd.act === 'rep') {
@@ -323,6 +358,7 @@
       return;
     } else if (cmd.act === 'undo') msg = undoLast();
     else if (cmd.act === 'score') msg = setScore(cmd);
+    else if (cmd.act === 'puttLog') msg = setPuttLog(cmd);
     else if (cmd.act === 'green') msg = await setGreenHere(cmd.key);
     else if (cmd.act === 'goto') { lastHoleNote = ''; if (cmd.hole - 1 !== holeIdx()) goHole(cmd.hole - 1 - holeIdx()); msg = `${holeIdx() + 1}번홀 파 ${holeDef().par}` + (lastHoleNote ? `. ${lastHoleNote}` : ''); }
     else if (cmd.act === 'next' || cmd.act === 'prev') { lastHoleNote = ''; goHole(cmd.act === 'next' ? 1 : -1); msg = `${holeIdx() + 1}번홀 파 ${holeDef().par}` + (lastHoleNote ? `. ${lastHoleNote}` : ''); }
@@ -369,8 +405,8 @@
       wakeUntil = 0;
     }
     for (const a of alts) {
-      if (loop && splitWake(a).rest.length > 14) continue;   // 계속 듣기: 긴 말(대화)은 명령으로 보지 않음
       const c = parseVoice(a); if (!c) continue;
+      if (loop && splitWake(a).rest.length > 14 && c.act !== 'puttLog') continue;   // 계속 듣기: 긴 말(대화)은 명령으로 보지 않음 (퍼트 거리는 길어도 됨)
       if (navigator.vibrate) navigator.vibrate([60, 40, 60]);
       const gps = GPS_ACTS.has(c.act);
       if (c.act === 'rep') { const ack = ackText(c); card('ok', `<span class="vbig">✅ ${esc(ack)}</span><span class="heard">「${esc(a)}」</span>`, 0); }
@@ -495,6 +531,7 @@
         ${ex('트리플 쓰리퍼트', '홀 끝 — 타수·퍼트 한 번에 (보기 투퍼트·파·버디·더블·양파·6타 2퍼트)')}
         ${ex('투 퍼트', '퍼트 수만 입력 (원·투·쓰리 퍼트, 2퍼트)')}
         ${ex('온그린', '그린에 올린 공 옆에서 — 공 위치 기록 + 온그린 (그린 등록된 홀은 「여기야」만 해도 자동 판단)')}
+        ${ex('1퍼팅 18미터 2퍼팅 1.5미터 홀인', '(여유 있을 때) 퍼트 거리까지 — 홀 사진에 「퍼트 ① 18m → ② 1.5m 홀인」. 마지막은 홀인 또는 컨시드·오케이. 「보기 1퍼팅…」처럼 스코어도 함께')}
         ${ex('이곳이 그린이야', '그린 한가운데 서서 — 이 홀 그린 위치 등록 (「그린 앞 끝」「그린 뒤 끝」도)')}
         ${ex('3번홀이야', '그 홀로 이동 (「다음 홀」「이전 홀」「홀 이동이야」 = 다음 홀)')}
         ${ex('3번홀 보기 투퍼트', '지난 홀 스코어를 나중에 — 화면 이동 없이 그 홀에 입력')}
