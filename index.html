@@ -133,6 +133,9 @@
     display: flex; flex-direction: column; align-items: center; justify-content: center; box-shadow: 0 4px 14px rgba(0,0,0,.55); }
   #micFab span { font-size: 30px; } #micFab small { font-size: 12px; margin-top: 2px; }
   #micFab.first { animation: micPulse 1.4s infinite; }
+  #contChip { position: absolute; right: 6px; bottom: 92px; z-index: 1002; padding: 5px 8px; white-space: nowrap; border-radius: 12px; font-size: 12px; line-height: 1.25;
+    background: rgba(40,40,40,.88); border: 2px solid #999; color: #ddd; box-shadow: 0 2px 8px rgba(0,0,0,.5); }
+  #contChip b { font-size: 14px; } #contChip.on { background: #2f7d45; border-color: #7ee08a; color: #fff; }
   #micFab.cont { background: #2f7d45; border-color: #7ee08a; color: #fff; animation: micPulseG 1.8s infinite; }   /* 계속 듣기 켜짐 */
   #micFab.paused { background: #555; border-color: #999; color: #fff; animation: none; }
   @keyframes micPulseG { 0% { box-shadow: 0 0 0 0 rgba(126,224,138,.7); } 70% { box-shadow: 0 0 0 16px rgba(126,224,138,0); } 100% { box-shadow: 0 0 0 0 rgba(126,224,138,0); } }
@@ -181,6 +184,7 @@
   <button class="fab" id="fitBtn" style="top:50px">⛳ 홀 보기</button>
   <button class="fab" id="endBtn" style="top:90px;display:none">🏁 끝내기</button>
   <button class="fab" id="photoBtn" style="top:130px;display:none">📷 샷 사진</button>
+  <button id="contChip" style="display:none" aria-label="계속 듣기 켜기·끄기"></button>
   <button id="micFab" style="display:none" aria-label="말로 기록"><span>🎤</span><small>말하기</small></button>
   <div id="voiceTip">처음 한 번 눌러 마이크 허용 ▶</div>
   <div id="voiceCard"></div>
@@ -232,7 +236,7 @@
 
 // ---------- 저장소 ----------
 const KEY = 'golfRangefinder.v1';
-const APP_VER = 'v53';   // sw.js CACHE 버전과 함께 올림 — 메뉴 하단에 표시(휴대폰에 새 버전이 받아졌는지 확인용)
+const APP_VER = 'v54';   // sw.js CACHE 버전과 함께 올림 — 메뉴 하단에 표시(휴대폰에 새 버전이 받아졌는지 확인용)
 const store = load();
 function load() {
   try {
@@ -279,16 +283,20 @@ function pinPoint() {
 
 // ---------- 지도 ----------
 const map = L.map('map', { zoomControl: false, attributionControl: true, zoomSnap: 0.25 }).setView([37.5, 127.0], 16);
-L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+const satLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
   maxZoom: 21, maxNativeZoom: 19, crossOrigin: true, attribution: 'Esri World Imagery'
 }).addTo(map);
+// 19단계 사진이 없는 지역(여주 등)은 Esri가 회색 「Map data not yet available」을 줌 → 18단계 사진을 확대해서 보여 줌
+satLayer.on('tileload', e => {
+  if (satLayer.options.maxNativeZoom > 18 && e.coords && e.coords.z >= 19 && isBlankTile(e.tile)) { satLayer.options.maxNativeZoom = 18; satLayer.redraw(); }
+});
 const layers = L.layerGroup().addTo(map);
 const meMarker = L.circleMarker([0, 0], { radius: 8, color: '#fff', weight: 3, fillColor: '#2b8cff', fillOpacity: 1 });
 const meAcc = L.circle([0, 0], { radius: 1, color: '#2b8cff', weight: 1, fillOpacity: .12 });
 let measure = null; // 지도 탭 측정 지점
 
 // ---------- GPS ----------
-let me = null, meAccM = null, firstFix = true;
+let me = null, meAccM = null, firstFix = true, gpsResumeT = 0, posFail = '', lastFixT = 0, gpsWatch = null;   // posFail: 위치 측정 실패 이유(음성 안내용)
 const samples = [];
 // 정확도 가중 평균 (가중치 1/acc²) + 중앙값에서 멀리 튄 값 제거
 function fusePoints(pts) {
@@ -305,9 +313,11 @@ function fusePoints(pts) {
 }
 function startGps() {
   if (!('geolocation' in navigator)) { setBadge('GPS 없음', 'bad'); return; }
-  navigator.geolocation.watchPosition(pos => {
+  gpsWatch = navigator.geolocation.watchPosition(pos => {
     const raw = [pos.coords.latitude, pos.coords.longitude];
-    meAccM = pos.coords.accuracy;
+    // 화면을 켠 직후 휴대폰이 꺼지기 전 위치(캐시)를 먼저 주는 경우 → 버림 (예전 자리를 지금 위치로 기록하던 원인)
+    if (Date.now() - gpsResumeT < 6000 && pos.timestamp && Date.now() - pos.timestamp > 10000) return;
+    meAccM = pos.coords.accuracy; lastFixT = Date.now();
     if (meAccM <= 60) samples.push({ p: raw, acc: meAccM, t: Date.now() });
     logTrack(raw, meAccM);
     while (samples.length && Date.now() - samples[0].t > 10000) samples.shift();
@@ -357,28 +367,47 @@ function setBadge(t, cls) { const b = document.getElementById('gpsBadge'); b.tex
 //  → 측정 3회 이상·정확도 8m 이내면 1초, 2회 이상이면 2초, GPS가 나쁘면 최대 5초. 튄 값 제거 후 가중 평균
 let measuring = false;
 function stillSamples(t0) {
-  const s = samples.filter(x => x.t >= t0 - 6000); if (!s.length) return [];
+  const s = samples.filter(x => x.t >= Math.max(t0 - 6000, gpsResumeT)); if (!s.length) return [];
   const last = s[s.length - 1].p, out = [];
   for (let i = s.length - 1; i >= 0; i--) { if (haversine(s[i].p, last) > 5) break; out.unshift(s[i]); }
   return out;
 }
-function stablePosition() {
+// 새 GPS 측정(지금 서 있는 곳)만 씀 — 화면을 켠 직후처럼 아직 새 신호가 없으면 최대 15초 기다리고, 끝내 없으면 기록하지 않음
+// (예전엔 5초 뒤 「마지막으로 알던 위치」를 그대로 써서, 쉬고 나온 홀에서 기록이 한 칸씩 앞 장소로 밀렸음 — 2026-11-27 자유CC 10번홀)
+// opts.voice: 음성 기록 — 확인창을 띄우지 않음(주머니 속 휴대폰에서 창이 떠 기록이 멈추던 문제). 오차 25m 넘으면 기록 안 하고 이유를 posFail에
+function stablePosition(opts) {
+  const voice = !!(opts && opts.voice);
   return new Promise(resolve => {
-    if (!me || measuring) { resolve(null); return; }
+    posFail = '';
+    if (!me || measuring) { posFail = measuring ? '이미 위치를 재는 중입니다' : 'GPS 신호가 없습니다'; resolve(null); return; }
     measuring = true;
     const t0 = Date.now();
     const tick = () => {
       const el = Date.now() - t0;
       const pts = stillSamples(t0);
       const f = fusePoints(pts);
-      const done = el >= 5000 || (el >= 1000 && pts.length >= 3 && f && f.best <= 8) || (el >= 2000 && pts.length >= 2);
+      const limit = pts.length ? 5000 : 15000;
+      const done = el >= limit || (el >= 1000 && pts.length >= 3 && f && f.best <= 8) || (el >= 2000 && pts.length >= 2);
       if (!done) {
-        toast(`📡 위치 측정 중… 움직이지 마세요 (${pts.length}회${f ? ` · ±${Math.round(f.acc)}m` : ''})`, 1200);
+        toast(pts.length ? `📡 위치 측정 중… 움직이지 마세요 (${pts.length}회${f ? ` · ±${Math.round(f.acc)}m` : ''})` : `📡 GPS 신호 잡는 중… 움직이지 마세요 (${Math.round(el / 1000)}초)`, 1200);
         setTimeout(tick, 500); return;
       }
       measuring = false;
-      if (!f) { resolve({ p: me, acc: meAccM, n: 1 }); return; }
-      if (f.acc > 10 && !confirm(`GPS 정확도가 낮습니다 (±${Math.round(f.acc)}m).\n하늘이 트인 곳에서 다시 측정하면 더 정확합니다.\n\n그래도 이 위치로 기록할까요?`)) { resolve(null); return; }
+      if (!f) {
+        posFail = 'GPS 신호가 잡히지 않아 기록하지 못했습니다';
+        toast('⚠️ 기록 안 함 — GPS 신호가 새로 잡히지 않습니다 (예전 위치로 기록하지 않음). 하늘이 트인 곳에서 다시 해 주세요', 6000);
+        resolve(null); return;
+      }
+      if (f.acc > 10) {
+        if (voice) {
+          if (f.acc > 25) { posFail = `GPS 오차가 너무 커서(${Math.round(f.acc)}미터) 기록하지 못했습니다`; toast(`⚠️ 기록 안 함 — GPS 오차 ±${Math.round(f.acc)}m`, 5000); resolve(null); return; }
+          resolve({ ...f, weak: true }); return;
+        }
+        if (!confirm(`GPS 정확도가 낮습니다 (±${Math.round(f.acc)}m).
+하늘이 트인 곳에서 다시 측정하면 더 정확합니다.
+
+그래도 이 위치로 기록할까요?`)) { resolve(null); return; }
+      }
       resolve(f);
     };
     tick();
@@ -546,6 +575,7 @@ function autoHoleCheck() {
   const from = rd.hole, empty = [];
   for (let i = from; i < c.k; i++) if (!rd.holes[i].strokes) empty.push(i + 1);
   goHole(c.k - from, true);
+  if (voiceSpeakOn() && !GolfVoice.isBusy()) GolfVoice.say(`${c.k + 1}번홀로 자동 이동` + (lastHoleNote ? `. ${lastHoleNote}` : ''));
   toast(`⛳ ${c.k + 1}번홀로 자동 이동 (${c.why === 'leave' ? `${from + 1}번홀 그린을 떠남` : c.why === 'tee' ? '티잉그라운드 도착' : '그린 도착'})`
     + (empty.length ? ` · ${empty.join('·')}번홀 타수 미입력 — 타수 숫자를 눌러 입력` : '') + ' · 잘못 넘어갔으면 ◀', 6000);
 }
@@ -745,16 +775,19 @@ function greenGuide() {
   return { ref, m, card: !!card, from: tee ? '티' : '지금 위치', label: card ? `${card.tee}티 카드` : `Par ${h.par} 보통 거리` };
 }
 // 다른 홀 그린을 찍는 실수 막기: 기준점에서 거리가 카드 거리와 많이 다르면 한 번 더 확인
-function greenPointOk(key, p) {
+// voice: 음성 등록 — 확인창 대신 등록하지 않고 이유를 posFail에 (주머니 속 휴대폰에서 창이 떠 멈추지 않게)
+function greenPointOk(key, p, voice) {
   const h = holeDef();
   if (key === 'c') {
     const gr = greenGuide(); if (!gr) return true;
     const d = haversine(gr.ref, p), tol = gr.card ? Math.max(35, gr.m * 0.18) : gr.m * 0.45;
     if (Math.abs(d - gr.m) <= tol) return true;
+    if (voice) { posFail = `${gr.from}에서 ${fmt(d)}${unitLbl()}인데 ${holeIdx() + 1}번홀 ${gr.label}는 ${fmt(gr.m)}${unitLbl()}라 다른 홀 그린 같아 등록하지 않았습니다. 홀 번호를 확인해 주세요`; return false; }
     return confirm(`찍은 곳은 ${gr.from}에서 ${fmt(d)}${unitLbl()}입니다.\n${holeIdx() + 1}번홀(Par ${h.par}) ${gr.label}는 ${fmt(gr.m)}${unitLbl()}라 ${fmt(Math.abs(d - gr.m))}${unitLbl()} 차이 — 다른 홀 그린일 수 있습니다.\n\n그래도 여기를 ${holeIdx() + 1}번홀 그린 중앙으로 등록할까요?`);
   }
   if ((key === 'f' || key === 'b') && h.green && h.green.c) {
     const d = haversine(h.green.c, p);
+    if (d > 45 && voice) { posFail = `그린 중앙에서 ${fmt(d)}${unitLbl()} 떨어져 있어 등록하지 않았습니다`; return false; }
     if (d > 45) return confirm(`그린 중앙에서 ${fmt(d)}${unitLbl()} 떨어진 곳입니다 (보통 그린 반지름은 10~25m).\n그래도 그린 ${key === 'f' ? '앞' : '뒤'}으로 등록할까요?`);
   }
   return true;
@@ -792,15 +825,15 @@ async function recordTee(voice) {
   if (!course()) { openMenu(); return null; }
   const r = holeRec();
   if (r.shots.length && !voice && !confirm('이 홀의 샷 기록을 지우고 티 위치를 다시 잡을까요?')) return null;
-  if (!me) { toast('GPS 신호 대기 중'); return null; }
-  const s = await stablePosition();
+  if (!me) { posFail = 'GPS 신호가 없습니다'; toast('GPS 신호 대기 중'); return null; }
+  const s = await stablePosition({ voice });
   if (!s) return null;
   r.shots = [{ p: s.p, acc: s.acc, t: Date.now() }];
   if (!holeDef().tee) holeDef().tee = s.p;
   autoStrokes(r); save(); render();
   const pin = pinPoint();
   toast(`${voice ? `${holeIdx() + 1}번홀 ` : ''}티 위치 기록 (±${Math.round(s.acc)}m)` + (pin ? ` · 핀까지 ${fmt(haversine(s.p, pin))}${unitLbl()}` : ''), 3000);
-  return `${holeIdx() + 1}번홀 티샷 위치 기록` + (pin ? `. 핀까지 ${fmt(haversine(s.p, pin))}${unitLbl()}` : '');
+  return `${holeIdx() + 1}번홀 티샷 위치 기록` + (pin ? `. 핀까지 ${fmt(haversine(s.p, pin))}${unitLbl()}` : '') + weakNote(s);
 }
 // 티 위치를 모를 때(티샷 위치를 안 누르고 공 있는 곳에서 바로 기록): 등록된 티 → (음성) 최근 GPS 이동 기록에서 오래 머문 곳 추정
 function teeForShot(voice) {
@@ -809,7 +842,10 @@ function teeForShot(voice) {
   if (voice && !h.tee) { const e = estimateTee(me); if (e) return { p: e.p, acc: 15, t: e.t, est: true }; }
   return null;
 }
-async function recordShot(voice) {
+// 타수 → 샷 이름 (말로 안내): 1 티샷 · 2 세컨샷 · 3 써드샷 · 4번째 샷…
+const shotName = n => n <= 1 ? '티샷' : n === 2 ? '세컨샷' : n === 3 ? '써드샷' : `${n}번째 샷`;
+// on: 「온그린」이라고 말함 — 그린이 등록돼 있으면 위치로도 자동 판단
+async function recordShot(voice, on) {
   if (!course()) { openMenu(); return null; }
   const r = holeRec();
   let teeNote = '', added = false;
@@ -822,18 +858,33 @@ async function recordShot(voice) {
     r.shots = [t]; added = true;
     if (t.est) teeNote = ' · 티 위치는 GPS 이동 기록으로 추정';
   }
-  if (!me) { if (added) r.shots = []; toast('GPS 신호 대기 중'); return null; }
-  const s = await stablePosition();
+  if (!me) { if (added) r.shots = []; posFail = 'GPS 신호가 없습니다'; toast('GPS 신호 대기 중'); return null; }
+  const s = await stablePosition({ voice });
   if (!s) { if (added) r.shots = []; return null; }
   const prev = r.shots[r.shots.length - 1].p;
-  r.shots.push({ p: s.p, acc: s.acc, t: Date.now() });
+  const g0 = holeDef().green, onG = !!on || !!(g0 && g0.c && haversine(s.p, g0.c) <= greenRadius(g0));
+  r.shots.push({ p: s.p, acc: s.acc, t: Date.now(), ...(onG ? { og: true } : {}) });
   autoStrokes(r); save(); render();
   const pin = pinPoint(), g = holeDef().green, n = shotNums(r.shots)[r.shots.length - 1], fly = fmt(haversine(prev, s.p));
   toast(`${n}샷 ${fly}${unitLbl()} 날아감` + (pin ? ` · 핀까지 남은 ${fmt(haversine(s.p, pin))}${unitLbl()}` : '') + teeNote, teeNote ? 5000 : 3500);
   // 온그린 지점을 기록하면 티부터 그린까지 날아온 궤적 전체를 지도에 맞춰 보여 줌
   if (g && g.c && haversine(s.p, g.c) <= greenRadius(g)) fitTrack([...r.shots.map(x => x.p), ...(pin ? [pin] : [])]);
-  return `${n}샷 ${fly}${unitLbl()}` + (pin ? `. 핀까지 ${fmt(haversine(s.p, pin))}${unitLbl()}` : '') + `. 다음은 ${shotsStrokes(r.shots) + 1}타째` + (teeNote ? '. 티 위치는 추정입니다' : '');
+  if (on && !(g0 && g0.c) && voice) toast('💡 이 홀은 그린이 등록 안 됨 — 그린 한가운데서 「어플 여기 그린이야」라고 하면 등록되어 다음부터 핀까지 거리·온그린이 자동', 6000);
+  const odd = oddShot(prev, s.p, pin);
+  if (odd) toast(`⚠️ ${odd} — 틀렸으면 「↶ 취소」`, 6000);
+  const nx = shotsStrokes(r.shots) + 1;
+  return `${holeIdx() + 1}번홀 ${shotName(n)}${onG ? ' 온그린' : ''} ${fly}${unitLbl()}` + (pin ? `. 핀까지 ${fmt(haversine(s.p, pin))}${unitLbl()}` : '')
+    + (onG ? `. ${nx}타째부터 퍼트 — 홀 끝나면 퍼트 수를 말해 주세요` : `. 다음은 ${shotName(nx)}`) + (teeNote ? '. 티 위치는 추정입니다' : '')
+    + weakNote(s) + (odd ? `. 주의, ${odd}. 틀렸으면 취소라고 말해 주세요` : '');
 }
+// 말이 안 되는 위치(GPS가 예전 자리를 준 경우 등): 직전 위치보다 그린에서 30m 넘게 멀어졌거나 한 번에 450m 넘게 날아감
+function oddShot(prev, p, pin) {
+  const fly = haversine(prev, p);
+  if (fly > 450) return `한 번에 ${fmt(fly)}${unitLbl()} — 위치가 이상합니다`;
+  if (pin && haversine(p, pin) > haversine(prev, pin) + 30) return '직전 위치보다 그린에서 멀어졌습니다 — 위치가 이상합니다';
+  return '';
+}
+const weakNote = s => s && s.weak ? `. GPS 오차 ${Math.round(s.acc)}미터` : '';
 document.getElementById('teeBtn').addEventListener('click', () => recordTee(false));
 document.getElementById('shotBtn').addEventListener('click', () => recordShot(false));
 document.getElementById('undoBtn').addEventListener('click', () => {
@@ -870,18 +921,19 @@ function penReplay(kind) {
   (last.rep = last.rep || []).push(kind);
   autoStrokes(r); save(); closeSheet(); render();
   toast(`${PEN_NAME[kind]} +1벌타 · 같은 자리에서 ${shotsStrokes(r.shots) + 1}타째`, 3500);
-  return `${PEN_NAME[kind]} 1벌타. 같은 자리에서 ${shotsStrokes(r.shots) + 1}타째`;
+  return `${shotName(shotsStrokes(r.shots) - 1)} ${PEN_NAME[kind]} 1벌타. 같은 자리에서 ${shotsStrokes(r.shots) + 1}타째`;
 }
-async function penMove(kind) {
+async function penMove(kind, voice) {
   const r = holeRec(); closeSheet();
-  if (!me) { toast('GPS 신호 대기 중'); return null; }
-  const s = await stablePosition(); if (!s) return null;
+  if (!me) { posFail = 'GPS 신호가 없습니다'; toast('GPS 신호 대기 중'); return null; }
+  const s = await stablePosition({ voice }); if (!s) return null;
   const add = kind === 'ob' ? 2 : 1, label = kind === 'ob' ? (r.shots.length === 1 ? 'OB티' : 'OB 드롭') : '해저드 드롭';
+  const lost = shotName(shotsStrokes(r.shots) + 1);   // OB·해저드가 된 샷 (티샷·세컨샷…)
   r.shots.push({ p: s.p, acc: s.acc, t: Date.now(), pen: { kind, add, label } });
   autoStrokes(r); save(); render();
   const pin = pinPoint();
   toast(`${PEN_NAME[kind]} +${add}벌타 · ${label}에서 ${shotsStrokes(r.shots) + 1}타째` + (pin ? ` · 핀까지 ${fmt(haversine(s.p, pin))}${unitLbl()}` : ''), 3500);
-  return `${PEN_NAME[kind]} ${add}벌타. ${label}에서 ${shotsStrokes(r.shots) + 1}타째` + (pin ? `. 핀까지 ${fmt(haversine(s.p, pin))}${unitLbl()}` : '');
+  return `${lost} ${PEN_NAME[kind]} ${add}벌타. ${label}에서 ${shotsStrokes(r.shots) + 1}타째` + (pin ? `. 핀까지 ${fmt(haversine(s.p, pin))}${unitLbl()}` : '');
 }
 document.getElementById('obBtn').addEventListener('click', () => penSheet('ob'));
 document.getElementById('hzBtn').addEventListener('click', () => penSheet('hz'));
@@ -990,9 +1042,22 @@ bindTap(document.getElementById('strokes'), () => {
 ['putts', 'strokesLbl', 'puttsLbl'].forEach(id => document.getElementById(id).addEventListener('click', () => scoreSheet()));
 
 // ---------- 홀 이동 ----------
+// 앞으로 넘어갈 때 지나온 홀 중 비었거나 덜 끝난 홀 → 안내 문장 (말로 기록이 안 되고 있는데 모르고 지나가는 것 방지)
+let lastHoleNote = '';
+function holeGapNote(from, to) {
+  const rd = round(), empty = [], noPutt = [];
+  for (let i = from; i < to && i < 18; i++) {
+    const r = rd.holes[i]; if (!r) continue;
+    if (!r.shots.length && !r.strokes) empty.push(i + 1);
+    else if (!r.manual && !r.putts) noPutt.push(i + 1);
+  }
+  return [empty.length ? `${empty.join('·')}번홀 기록이 없습니다` : '', noPutt.length ? `${noPutt.join('·')}번홀 퍼트가 없습니다` : ''].filter(Boolean).join('. ');
+}
+const voiceSpeakOn = () => !!(window.GolfVoice && store.voiceOk && store.voiceSpeak !== false);
 function goHole(d, auto) {
   const rd = round(); if (!rd) return;
   const leaving = rd.hole;
+  lastHoleNote = d > 0 && leaving + d <= 17 ? holeGapNote(leaving, leaving + d) : '';
   AH.cand = null;
   if (!auto && me) AH.pause = { p: me.slice(), t: Date.now() };   // 직접 옮겼으면 그 자리를 떠날 때까지 자동 넘김 멈춤
   rd.hole = (rd.hole + d + 18) % 18; measure = null;
@@ -1000,6 +1065,10 @@ function goHole(d, auto) {
   if (!auto && !(holeDef().green && holeDef().green.c)) toast('이 홀의 그린 위치가 없습니다. ☰ → 그린 위치 설정', 2500);
   if (d > 0) showFlowCard(leaving);   // 앞으로 넘어갈 때 방금 끝낸 홀 요약 그림
   else { const fc = document.getElementById('flowCard'); if (fc) fc.style.display = 'none'; }
+  if (lastHoleNote) {
+    if (!auto) setTimeout(() => toast(`⚠️ ${lastHoleNote} — 지난 홀은 ◀ 또는 홀 번호를 눌러 입력`, 5000), 2700);
+    if (!auto && voiceSpeakOn() && !GolfVoice.isBusy()) GolfVoice.say(lastHoleNote);   // 말로 옮긴 경우는 음성 결과에 함께 말함
+  }
 }
 function swipeTip() {   // ◀▶ 버튼을 처음 쓸 때 한 번만: 쓸어 넘기기도 된다고 안내
   if (store.swipeTip) return;
@@ -1685,6 +1754,7 @@ function startRound(id, quiet) {   // quiet: 내기 게임만 하는 경우 — 
     holes: Array.from({ length: 18 }, () => ({ strokes: 0, putts: 0, pin: 50, shots: [] })) };
   save(); closeSheet(); render(); fitHole();
   if (quiet) return;
+  if (greenCount(id) && window.GolfVoice) GolfVoice.onRoundStart();   // 「🎙️ 오늘 말로 기록할까요?」 (그린 등록 화면일 땐 생략)
   if (!greenCount(id)) {
     enterSetup('c');
   } else if (canSwapNines(course())) toast(`⛳ ${course().nines[0]} 출발 (${course().nines.join(' → ')}) — 출발 코스가 다르면 위 홀 번호를 눌러 바꾸세요`, 3500);
@@ -1779,9 +1849,12 @@ function shotFlowSvg(rec, hd) {
   if (note) s += `<text x="${gx + (W - 4 - gx) / 2}" y="102" fill="#ffe9a8" font-size="11" font-weight="600" text-anchor="middle">${note}</text>`;
   return s + labels + '</svg>';
 }
+// 퍼트도 직접 타수도 없이 샷 위치만 있는 홀 = 덜 끝난 홀 → 「1타 홀인원」처럼 보이지 않게 「1타까지 기록 · 퍼트 없음」
+const holeUnfinished = rec => rec.strokes && !rec.manual && !rec.putts;
+const strokeText = (rec, par) => holeUnfinished(rec) ? `${rec.strokes}타까지 기록 · 퍼트 없음` : `${rec.strokes}타 ${scoreName(rec.strokes, par)}`;
 function flowTitle(rec, hd, i) {
   const par = hd.par, st = rec.strokes, extra = st ? st - (shotsStrokes(rec.shots) + rec.putts) : 0, pen = penaltyOf(rec.shots);
-  return `<b>${i + 1}번홀</b> · Par ${par}${st ? ` · <b>${st}타</b> ${scoreName(st, par)}` : ''}${rec.putts ? ` · ${rec.putts}퍼트` : ''}`
+  return `<b>${i + 1}번홀</b> · Par ${par}${st ? (holeUnfinished(rec) ? ` · <span style="color:#ffb74d">${strokeText(rec, par)}</span>` : ` · <b>${st}타</b> ${scoreName(st, par)}`) : ''}${rec.putts ? ` · ${rec.putts}퍼트` : ''}`
     + (pen ? ` <span style="color:#ff9d8a">· 벌타 ${pen}</span>` : '')
     + (rec.shots.length >= 2 && extra > 0 ? ` <span class="muted">· 기록 안 한 샷 ${extra}</span>` : '');
 }
@@ -1870,6 +1943,17 @@ function loadTile(url) {
     img.src = url;
   });
 }
+// Esri는 그 확대 단계 사진이 없는 곳에 회색 「Map data not yet available」 그림을 줌(에러 아님) → 거의 전부 밝은 회색이면 빈 타일
+// (2026-11-27 자유CC 7번홀 107m 파3: 19단계로 받아 회색 사진)
+function isBlankTile(img) {
+  try {
+    const c = document.createElement('canvas'); c.width = c.height = 32;
+    const x = c.getContext('2d'); x.drawImage(img, 0, 0, 32, 32);
+    const d = x.getImageData(0, 0, 32, 32).data; let gray = 0;
+    for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - d[i + 1]) < 8 && Math.abs(d[i + 1] - d[i + 2]) < 8 && d[i] > 165) gray++;
+    return gray > 32 * 32 * 0.75;
+  } catch (e) { return false; }
+}
 const holeImgCache = new Map();
 async function holeImageURL(rec, hd, meta) {   // meta: { i, course, date } → dataURL(jpeg) 또는 null
   if (/jsdom/i.test(navigator.userAgent) || !rec || rec.shots.length < 2) return null;
@@ -1883,13 +1967,20 @@ async function holeImageURL(rec, hd, meta) {   // meta: { i, course, date } → 
   // 1) 위성 타일 (회전·확대해서 깔기)
   ctx.fillStyle = '#16301f'; ctx.fillRect(0, 0, W, H);
   const cs = [[0, 0], [W, 0], [0, H], [W, H]].map(([x, y]) => L.toWorld(x, y));
-  const tx0 = Math.floor(Math.min(...cs.map(c => c[0])) / 256), tx1 = Math.floor(Math.max(...cs.map(c => c[0])) / 256);
-  const ty0 = Math.floor(Math.min(...cs.map(c => c[1])) / 256), ty1 = Math.floor(Math.max(...cs.map(c => c[1])) / 256);
-  const jobs = [];
-  for (let x = tx0; x <= tx1; x++) for (let y = ty0; y <= ty1; y++) jobs.push(loadTile(tileUrl(L.zt, x, y)).then(img => ({ img, x, y })));
-  const tiles = await Promise.all(jobs);
-  if (!tiles.some(t => t.img)) return null;   // 오프라인 → 흐름도 유지
-  ctx.save(); ctx.translate(W / 2, H / 2); ctx.rotate(-L.th); ctx.scale(L.s, L.s); ctx.translate(-L.cx, -L.cy);
+  // 빈(회색) 타일이 섞이면 한 단계씩 덜 확대해서 다시 받음(최대 4단계, 15단계까지) — 덜 선명해도 실제 사진
+  let z = L.zt, f = 1, tiles;
+  for (;;) {
+    f = 2 ** (L.zt - z);
+    const tx0 = Math.floor(Math.min(...cs.map(c => c[0])) / f / 256), tx1 = Math.floor(Math.max(...cs.map(c => c[0])) / f / 256);
+    const ty0 = Math.floor(Math.min(...cs.map(c => c[1])) / f / 256), ty1 = Math.floor(Math.max(...cs.map(c => c[1])) / f / 256);
+    const jobs = [];
+    for (let x = tx0; x <= tx1; x++) for (let y = ty0; y <= ty1; y++) jobs.push(loadTile(tileUrl(z, x, y)).then(img => ({ img, x, y })));
+    tiles = await Promise.all(jobs);
+    if (!tiles.some(t => t.img)) return null;   // 오프라인 → 흐름도 유지
+    if (!tiles.some(t => t.img && isBlankTile(t.img)) || z <= Math.max(15, L.zt - 4)) break;
+    z--;
+  }
+  ctx.save(); ctx.translate(W / 2, H / 2); ctx.rotate(-L.th); ctx.scale(L.s * f, L.s * f); ctx.translate(-L.cx / f, -L.cy / f);
   tiles.forEach(t => { if (t.img) ctx.drawImage(t.img, t.x * 256, t.y * 256, 256.6, 256.6); });
   ctx.restore();
   // 2) 겹쳐 그리기
@@ -1951,7 +2042,7 @@ async function holeImageURL(rec, hd, meta) {   // meta: { i, course, date } → 
   const par = hd.par, st = rec.strokes;
   ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(0, 0, W, 44);
   ctx.font = `700 22px ${F}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#fff';
-  ctx.fillText(`${meta.i + 1}번홀 · Par ${par}${st ? ` · ${st}타 ${scoreName(st, par)}` : ''}${rec.putts ? ` · ${rec.putts}퍼트` : ''}${penaltyOf(rec.shots) ? ` · 벌타 ${penaltyOf(rec.shots)}` : ''}`, 14, 23);
+  ctx.fillText(`${meta.i + 1}번홀 · Par ${par}${st ? ` · ${strokeText(rec, par)}` : ''}${rec.putts ? ` · ${rec.putts}퍼트` : ''}${penaltyOf(rec.shots) ? ` · 벌타 ${penaltyOf(rec.shots)}` : ''}`, 14, 23);
   ctx.font = `500 15px ${F}`; ctx.textAlign = 'right'; ctx.fillStyle = '#cfe';
   ctx.fillText(`${meta.course || ''} · ${new Date(meta.date).toLocaleDateString('ko-KR')}`, W - 12, 23);
   ctx.font = `12px ${F}`; ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fillText('위성사진 Esri World Imagery', W - 8, H - 10);
@@ -2097,10 +2188,20 @@ function tidyStaleRound(onOpen) {
 }
 setTimeout(() => tidyStaleRound(true), 400);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') tidyStaleRound(false); });
+// 화면을 다시 켜면: 그 전 GPS 측정은 「지금 위치」로 쓰지 않음(stillSamples), 4초 안에 새 신호가 없으면 GPS 다시 시작
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  const t = gpsResumeT = Date.now();
+  setTimeout(() => {
+    if (lastFixT >= t || document.visibilityState !== 'visible' || !('geolocation' in navigator)) return;
+    try { if (gpsWatch != null && navigator.geolocation.clearWatch) navigator.geolocation.clearWatch(gpsWatch); } catch (e) { /* 무시 */ }
+    startGps();
+  }, 4000);
+});
 </script>
 <script src="ojang.js?v=35"></script>
 <script src="updown.js?v=30"></script>
-<script src="voice.js?v=53"></script>
+<script src="voice.js?v=54"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="auth.js?v=21"></script>
 </body>
