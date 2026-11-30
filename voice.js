@@ -29,12 +29,13 @@
       .replace(/(\d)\s+(?=\d)/g, '$1/')           // 「18 2퍼팅」처럼 숫자끼리 붙지 않게
       .replace(/[\s.,!?~'"]/g, '');
   }
-  // 호출어(기본 「어플」, ☰에서 바꿈) — 문장 맨 앞만. 인식기가 「앱」으로 적어도 인정, 부르는 말 「어플아」·뒤 야/아/요도
+  // 호출어(기본 「앱」 — 2026-11-30 사용자 요청: 「어플 여기야」보다 짧게 「앱 여기」, ☰에서 바꿈) — 문장 맨 앞만. 뒤 야/아/요도. 예전 「어플」도 그대로 인정
   const HOLE_NUM = { 일: 1, 이: 2, 삼: 3, 사: 4, 오: 5, 육: 6, 륙: 6, 칠: 7, 팔: 8, 구: 9 };
   // 인식기가 「어플」을 비슷한 소리로 적는 경우도 인정 (2026-11-27 현장: 계속 말했는데 기록이 안 된 홀이 있었음)
-  const DEFAULT_WAKE = '어플', WAKE_ALIAS = { 어플: ['앱', '업플', '엎플', '어풀', '업풀', '애플', '에플', '얍플'] };
+  const OLD_WAKE = ['어플', '업플', '엎플', '어풀', '업풀', '애플', '에플', '얍플'];
+  const DEFAULT_WAKE = '앱', WAKE_ALIAS = { 앱: ['엡', '얩', '앺', '앱스', 'apps', 'app', '에이피피', '에이피', ...OLD_WAKE], 어플: ['앱', '엡', ...OLD_WAKE] };
   // 고를 수 있는 호출어 — 실제 낱말(인식기가 정확히 적음)이면서 골프장 잡담엔 잘 안 나오는 말
-  const WAKE_CHOICES = ['어플', '부엉이', '두루미', '펭귄', '코뿔소', '다람쥐', '해바라기'];
+  const WAKE_CHOICES = ['앱', '어플', '부엉이', '두루미', '펭귄', '코뿔소', '다람쥐', '해바라기'];
   let wakeWord = DEFAULT_WAKE;
   const setWakeWord = w => { wakeWord = norm(w) || DEFAULT_WAKE; };
   // 「마이크」 = 🎤 버튼을 누른 것과 같음(계속 듣기 중 말로 버튼 누르기) — 고른 호출어와 상관없이 항상 인정, 「마이크 여기야」처럼 호출어로도
@@ -45,27 +46,66 @@
     (WAKE_ALIAS[w] || []).forEach(a => forms.push(a));
     for (const f of [...MIC_WORDS, ...forms]) if (t.startsWith(f)) {
       const rest = t.slice(f.length).replace(/^(?:켜줘|켜요|켜|버튼|눌러줘|눌러|시작|야|아|요)+/, '');
+      // 「앱」처럼 한 글자(·영문 app) 호출어: 「앱솔루트」「앱 깔았어」 같은 잡담은 호출어로 안 봄 — 뒤가 명령이거나 「앱」만 말했을 때만
+      if (rest && (f.length === 1 || /^[a-z]/.test(f)) && !parseVoice(rest, true)) continue;
       return { wake: true, rest, mic: MIC_WORDS.includes(f) };
     }
     // 기본 「어플」은 인식기가 적는 모양이 제각각(어블·아플·오플·업풀·어쁠…) → 「(어·아·오·애·에·업·엎)+(플·풀·블·쁠·프)」 두 글자면 인정.
     // 뒤에 오는 말이 실제 명령일 때만 쓰이므로(parseVoice) 잡담 오인식은 적음 — 2026-11-27 현장: 「어플 여기야」를 여러 번 말해야 했음
-    if (w === DEFAULT_WAKE && /^[어아오애에얘업엎앞][플풀블쁠프픈]/.test(t)) {
+    if ((w === DEFAULT_WAKE || w === '어플') && /^[어아오애에얘업엎앞][플풀블쁠프픈]/.test(t)) {
       const rest = t.slice(2).replace(/^(?:야|아|요)(?=.)/, '');
       if (rest && parseVoice(rest)) return { wake: true, rest, mic: false };   // 「아프다 진짜」 같은 잡담은 호출어로 안 봄
+    }
+    // 「앱」 한 글자는 인식기가 「앞」「업」으로 적기도 함 → 뒤가 실제 명령일 때만 (「앞 홀」「앞핀」처럼 원래 명령·잡담은 그대로)
+    if (w === DEFAULT_WAKE && /^[앞업압엽]/.test(t)) {
+      const rest = t.slice(1).replace(/^(?:야|아|요)(?=.)/, '');
+      const a = rest && parseVoice(rest), b = a && parseVoice(t, true);   // 떼기 전에도 다른 명령(「앞 홀」=이전 홀)이면 호출어 아님
+      if (a && (!b || b.act === a.act)) return { wake: true, rest, mic: false };
     }
     return { wake: false, rest: t };
   }
   // 퍼트 거리 기록: 「1퍼팅 18m 2퍼팅 1.5m 홀인」「1퍼팅 9m 2퍼팅 1m 3퍼팅 0.5m 컨시드(오케이)」 「보기 1퍼트 6미터 2퍼트 50센치 홀인」
   //  → { act: 'puttLog', list: [{ n, m }], putts, end: 'in'|'ok'|null, score? } — 거리가 하나도 없으면 null(기존 「투 퍼트」로)
-  const PUTT_N = { 일: 1, 원: 1, 한: 1, 첫: 1, 이: 2, 투: 2, 두: 2, 삼: 3, 쓰리: 3, 세: 3, 사: 4, 포: 4, 네: 4, 오: 5, 다섯: 5 };
+  // 몇 번째 퍼트인지 — 한글로 세는 말 모두 (사용자 요청 2026-11-30): 일·원·한·하나·첫·첫째·첫번째·처음·제일 / 이·투·두·둘·둘째·두번째 /
+  // 삼·쓰리·세·셋·셋째 / 사·포·네·넷·넷째 / 오·다섯 / 육·여섯 — 뒤에 번째·번·째·차 붙어도. 「마지막 퍼팅」은 앞 번호 다음
+  const PUTT_N = { 맨처음: 1, 처음: 1, 제일: 1, 첫: 1, 하나: 1, 한: 1, 원: 1, 일: 1, 둘: 2, 두: 2, 투: 2, 이: 2, 셋: 3, 세: 3, 쓰리: 3, 삼: 3,
+    넷: 4, 네: 4, 포: 4, 사: 4, 다섯: 5, 파이브: 5, 오: 5, 여섯: 6, 식스: 6, 육: 6, 마지막: 0, 라스트: 0 };
+  const PUTT_NW = Object.keys(PUTT_N).sort((a, b) => b.length - a.length).join('|');
+  // 인식기가 「퍼팅」을 비슷한 소리로 적는 모양까지 (2026-11-29 현장: 퍼트 거리 문장을 잘 못 알아들음)
+  const PUTT_W = '(?:퍼팅|퍼트|퍼터|퍼딩|퍼링|퍼틴|퍼튼|퍼틱|버팅|버트|포팅|푸팅|펏팅|펏트|putting|putt)';
+  const UNIT = '(?:m|미터|미타|메타|메다|meter|센치|센티|센찌|cm|야드|yd)';
+  // 거리를 한글 숫자로 적은 경우 → 숫자로: 「십팔 미터」「일점오 미터」「오십 센치」「열 미터」「한 미터 반」
+  const SINO = { 영: 0, 공: 0, 일: 1, 이: 2, 삼: 3, 사: 4, 오: 5, 육: 6, 칠: 7, 팔: 8, 구: 9 };
+  const NATIVE = { 한: 1, 두: 2, 세: 3, 네: 4, 다섯: 5, 여섯: 6, 일곱: 7, 여덟: 8, 아홉: 9 };
+  function korDist(s) {
+    return s
+      .replace(new RegExp(`((?:[이삼사오육칠팔구]?백)?(?:[이삼사오육칠팔구]?십)?[일이삼사오육칠팔구]?)(?:점([영공일이삼사오육칠팔구]+))?(?=${UNIT})`, 'g'), (all, w, f) => {
+        if (!w && !f) return all;
+        let v = 0, cur = 0;
+        for (const ch of w) { if (ch === '백') { v += (cur || 1) * 100; cur = 0; } else if (ch === '십') { v += (cur || 1) * 10; cur = 0; } else cur = SINO[ch]; }
+        v += cur;
+        return f ? `${v}점${[...f].map(c => SINO[c]).join('')}` : String(v);
+      })
+      .replace(new RegExp(`(열|스물|스무)?(한|두|세|네|다섯|여섯|일곱|여덟|아홉)?(?=${UNIT})`, 'g'), (all, t, o) =>
+        (t || o) ? String((t === '열' ? 10 : t ? 20 : 0) + (o ? NATIVE[o] : 0)) : all);
+  }
   function parsePuttLog(t) {
-    let s = t.replace(/컨시드|컨시|오케이|ok|오키|기브|김미/g, '@ok').replace(/홀인|홀컵인|홀아웃|들어갔어|들어갔다|들어갔음|들어감|넣었어|성공/g, '@in');
-    const re = /(\d|다섯|쓰리|일|원|한|첫|이|투|두|삼|세|사|포|네|오)(?:번째|번|째)?(?:퍼팅|퍼트|퍼터)(?:은|는|이|가|에서|거리|때)?(\d+(?:점\d+)?)(m|미터|메타|메다|센치|센티|cm)?/g;
+    let s = korDist(t.replace(/컨시드|컨시트|컨시든|컨시|오케이|오께이|ok|오키|오케|기브|김미/g, '@ok')
+      .replace(/홀인|홀컵인|홀아웃|골인|들어갔어|들어갔다|들어갔음|들어갔습니다|들어갔네|들어감|넣었어|넣었다|넣었음|성공/g, '@in'));
+    // n번째 퍼팅 + (은·이·에·거리·약·한·정도…) + 거리(+단위) + (반 | 50센치처럼 덧붙인 센치)
+    const re = new RegExp(`(\\d|${PUTT_NW})(번째|번|째|차)?(?:의)?${PUTT_W}(?:은|는|이|가|의|에서|에|거리|때|남은|약|한|정도|대략|/)*(\\d+(?:점\\d+)?)(${UNIT})?(?:(반)|(\\d{1,2})(?:센치|센티|cm)?(?!\\d|(?:번째|번|째|차)?(?:의)?${PUTT_W}))?`, 'g');
     const list = []; let m;
     while ((m = re.exec(s))) {
-      const n = /\d/.test(m[1]) ? +m[1] : PUTT_N[m[1]];
-      let d = parseFloat(m[2].replace('점', '.')); if (/센|cm/.test(m[3] || '')) d /= 100;
-      if (n >= 1 && n <= 6 && d > 0 && d < 80) list.push({ n, m: Math.round(d * 10) / 10 });
+      if (m[1] === '이' && m[2] === '번') continue;   // 「이번 퍼팅」= 이 퍼팅(2번째 아님)
+      let n = /\d/.test(m[1]) ? +m[1] : PUTT_N[m[1]];
+      if (n === 0) n = list.reduce((a, x) => Math.max(a, x.n), 0) + 1;   // 「마지막 퍼팅 1미터」
+      const u = m[4] || '';
+      let d = parseFloat(m[3].replace('점', '.'));
+      if (/센|cm/.test(u)) d /= 100;
+      else if (/야드|yd/.test(u)) d *= 0.9144;
+      else if (m[5]) d += 0.5;                                   // 「1미터 반」
+      else if (m[6] && u) d += +m[6] / (m[6].length === 1 ? 10 : 100);   // 「1m 50」「1미터 5」
+      if (n >= 1 && n <= 6 && d > 0 && d < 80) { const i = list.findIndex(x => x.n === n); const v = { n, m: Math.round(d * 10) / 10 }; if (i >= 0) list[i] = v; else list.push(v); }
     }
     if (!list.length) return null;
     list.sort((a, b) => a.n - b.n);
@@ -74,8 +114,8 @@
     const sc = rest ? parseScore(rest) : null;
     return { act: 'puttLog', list, putts: list[list.length - 1].n, end, ...(sc ? { score: sc } : {}) };
   }
-  function parseVoice(raw) {
-    const t = splitWake(raw).rest;   // 「어플 여기야」도 「여기야」로
+  function parseVoice(raw, noWake) {   // noWake: 호출어를 떼지 않고 그대로 해석
+    const t = noWake ? norm(raw) : splitWake(raw).rest;   // 「앱 여기」도 「여기」로
     if (!t) return null;
     if (/도움말|사용법|뭐라고말|명령어/.test(t)) return { act: 'help' };
     if (/취소|잘못|지워|되돌려|없던걸로/.test(t)) return { act: 'undo' };
@@ -92,8 +132,16 @@
         return null;
       }
     }
+    // 빠진 샷: 정신없어 샷 위치를 못 누르고 지나감 → 「샷 하나 빠졌어」「세컨샷 위치 누락」「두 개 빼먹었어」 = GPS 이동 기록에서 멈췄던 곳을 찾아 넣음 (2026-11-30 사용자 요청)
+    if (/빠졌|빠뜨|빼먹|빼묵|누락|놓쳤|못찍|못눌|안찍|안눌|깜빡|까먹/.test(t) && /샷|위치|기록|자리|하나|한개|두개|세개|\d개/.test(t)
+      && !/물에|해저드|헤저드|오비|워터|연못|벙커|패널티|페널티/.test(t)) {   // 「샷이 물에 빠졌어」는 해저드
+      const cm = (t.match(/(\d|한|하나|두|둘|세|셋)(?:개|곳|군데)/) || t.match(/(하나|둘|셋)/)), cnt = cm ? (/\d/.test(cm[1]) ? +cm[1] : NUM[cm[1]]) : 0;
+      return { act: 'missed', ...(cnt >= 1 && cnt <= 5 ? { n: cnt } : {}) };
+    }
     const pl = parsePuttLog(t); if (pl) return pl;
-    const pm = t.match(/(\d|다섯|하나|한|원|두|둘|투|세|셋|쓰리|네|넷|포)(?:번|개)?퍼(?:트|터|팅)(?:로|으로)?/) || t.match(/퍼(?:트|터|팅)(\d|다섯|하나|한|원|두|둘|투|세|셋|쓰리|네|넷|포|일|이|삼|사|오)(?:번|개)?/);
+    let pm = t.match(/(\d|다섯|하나|한|원|두|둘|투|세|셋|쓰리|네|넷|포|일|이|삼|사)(?:번|개)?퍼(?:트|터|팅)(?:로|으로)?/)   // 「이퍼팅」「삼퍼트」도 (2026-11-30)
+    || t.match(/퍼(?:트|터|팅)(\d|다섯|하나|한|원|두|둘|투|세|셋|쓰리|네|넷|포|일|이|삼|사|오)(?:번|개)?/);
+    if (pm && /^이번퍼/.test(pm[0])) pm = null;   // 「이번 퍼팅」= 이 퍼팅 (2퍼트 아님)
     const putts = pm ? (/\d/.test(pm[1]) ? +pm[1] : NUM[pm[1]]) : null;
     // 홀 최종 스코어: 「트리플 쓰리퍼트」「보기 투퍼트」「6타 2퍼트」「파」 — 퍼트 부분을 뺀 나머지가 스코어 이름일 때
     const rest = pm ? t.replace(pm[0], '') : t, sc = parseScore(rest);
@@ -126,22 +174,43 @@
     if (/이곳|이거|이것|여기|요기|여깄|여깃|이쪽|이자리|공위치|볼위치|공있|거기|저기|세컨|써드|서드|샷위치|기록해|찍어/.test(t)) return { act: 'shot' };
     return null;
   }
+  // 📳 톡톡 두 번 = 「여기야」 (2026-11-30 동반자 제안) — 가속도(중력 뺀 세기, m/s²)에서
+  // 조용함(0.4초) → 짧은 충격 → 잠깐 잦아듦 → 0.12~0.65초 뒤 두 번째 충격 → 조용함(0.35초)일 때만. 세 번째 충격이면 취소
+  // 걷기(0.5초마다 계속 흔들림)·카트 진동(계속)·주머니에 넣기(긴 흔들림)는 앞뒤 조용함 조건에서 걸러짐
+  function knockDetector(th) {
+    const hist = []; let state = 0, firstAt = 0, secondAt = 0, lastFire = -1e9;
+    const calm = (a, b, lim) => hist.every(x => x.t < a || x.t >= b || x.m < lim);
+    return function feed(t, m) {
+      hist.push({ t, m }); while (hist.length && t - hist[0].t > 1500) hist.shift();
+      if (t - lastFire < 3000) return false;
+      if (m >= th) {
+        if (state === 0) { if (calm(t - 400, t - 15, th * 0.45) && hist.some(x => x.t <= t - 300)) { state = 1; firstAt = t; } }
+        else if (state === 1 && t - firstAt >= 120 && t - firstAt <= 650 && hist.some(x => x.t > firstAt + 15 && x.t < t - 15 && x.m < th * 0.5)) { state = 2; secondAt = t; }
+        else if (state === 2 && t - secondAt > 100) state = 0;   // 세 번째 충격 = 톡톡이 아님
+        return false;
+      }
+      if (state === 1 && t - firstAt > 650) state = 0;
+      if (state === 2 && t - secondAt >= 350) { state = 0; if (calm(secondAt + 100, t + 1, th * 0.45)) { lastFire = t; return true; } }
+      return false;
+    };
+  }
+  const KNOCK_TH = { 1: 4, 2: 7, 3: 11 };   // 민감 · 보통 · 둔감 (m/s²)
   root.parseVoice = parseVoice;
-  if (typeof module !== 'undefined' && module.exports) module.exports = { parseVoice, norm, splitWake, setWakeWord, parsePuttLog };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { parseVoice, norm, splitWake, setWakeWord, parsePuttLog, knockDetector, KNOCK_TH };
   if (typeof document === 'undefined' || typeof store === 'undefined') return;
 
   // ---------- 화면 쪽 ----------
   const SR = root.SpeechRecognition || root.webkitSpeechRecognition;
   const btn = document.getElementById('micBtn'), fab = document.getElementById('micFab'), chip = document.getElementById('contChip'), tip = document.getElementById('voiceTip'), cardEl = document.getElementById('voiceCard');
   let rec = null, listening = false, autoBlocked = false, relisten = false, cardState = '', cardTimer = 0;
-  let greenRefused = null, micNext = false, loopPaused = false, loopTimer = 0, loopDelay = 400, busy = false, busyT = 0, loopSession = false, wakeUntil = 0, listenT = 0, startFails = 0, resumeBeep = false;
+  let putCont = null, putSayT = 0, greenRefused = null, micNext = false, loopPaused = false, loopTimer = 0, loopDelay = 400, busy = false, busyT = 0, loopSession = false, wakeUntil = 0, listenT = 0, startFails = 0, resumeBeep = false;
 
   // ---------- 음성 기록 일지 — 라운드 뒤 「왜 기록이 안 됐지?」를 확인 (☰ → 📒) ----------
   // { t: 시각, h: 홀, s: 들린 말, r: 결과·실패 이유 } 최근 400개
   function vlog(heard, result) {
     try {
       const L = store.voiceLog || (store.voiceLog = []);
-      L.push({ t: Date.now(), h: round() ? holeIdx() + 1 : 0, s: String(heard || '').slice(0, 40), r: String(result || '').slice(0, 90) });
+      L.push({ t: Date.now(), h: round() ? holeIdx() + 1 : 0, s: String(heard || '').slice(0, 80), r: String(result || '').slice(0, 90) });
       if (L.length > 400) L.splice(0, L.length - 400);
       save();
     } catch (e) { /* 무시 */ }
@@ -220,7 +289,7 @@
     const pn = c.kind === 'ob' ? 'OB' : '해저드';
     return { tee: '⛳ 티샷 위치 기록', shot: c.on ? '⛳ 온그린 — 공 위치 기록' : '● 공 위치(샷) 기록', move: c.kind === 'ob' ? '🚫 OB티로 옮김 (2벌타)' : '💧 해저드 — 옮겨서 침 (1벌타)',
       rep: `🔁 ${pn} — 같은 자리에서 다시 (1벌타)`, askPen: `${pn} — 어떻게 칠지 다시 물어봄`, putts: `퍼트 ${c.n}`, puttLog: `⛳ 퍼트 ${c.putts}개 · 거리 기록`, score: '📋 홀 스코어 입력',
-      green: c.key === 'c' ? '⛳ 그린 중앙 등록' : `⛳ 그린 ${c.key === 'f' ? '앞' : '뒤'} 끝 등록`, next: '▶ 다음 홀', prev: '◀ 이전 홀', goto: `⛳ ${c.hole}번홀로 이동`, undo: '↶ 마지막 기록 취소', help: '사용법' }[c.act] || c.act;
+      green: c.key === 'c' ? '⛳ 그린 중앙 등록' : `⛳ 그린 ${c.key === 'f' ? '앞' : '뒤'} 끝 등록`, next: '▶ 다음 홀', prev: '◀ 이전 홀', goto: `⛳ ${c.hole}번홀로 이동`, undo: '↶ 마지막 기록 취소', missed: '🧩 빠진 샷 위치 찾아 넣기', help: '사용법' }[c.act] || c.act;
   }
   // 음성 안내: 화면 글자(m·OB·n샷)를 읽기 좋은 말로
   function spoken(s) {
@@ -282,7 +351,10 @@
   // 퍼트 거리 기록 → 퍼트 수 + 홀 사진에 「퍼트 ① 18m → ② 1.5m 홀인」. 스코어를 같이 말하면 타수도
   function setPuttLog(cmd) {
     const idx = cmd.hole != null ? cmd.hole - 1 : holeIdx(), r = round().holes[idx], par = course().holes[idx].par;
-    r.puttLog = { list: cmd.list, end: cmd.end }; r.putts = cmd.putts;
+    // 「2퍼팅 1.5m 홀인」만 따로 말함(앞 문장이 끊겨 따로 기록됨) → 이미 적힌 1퍼팅 거리는 살려서 이어 붙임
+    const first = cmd.list[0].n, prev = r.puttLog && first > 1 ? r.puttLog.list.filter(x => x.n < first) : [];
+    const list = prev.concat(cmd.list);
+    r.puttLog = { list, end: cmd.end }; r.putts = Math.max(cmd.putts, list[list.length - 1].n);
     if (cmd.score) { const sc = cmd.score; r.strokes = sc.n != null ? sc.n : sc.par2 ? par * 2 : par + sc.d; r.manual = true; if (r.strokes < r.putts) r.strokes = r.putts; }
     else if (r.manual && r.strokes) { if (r.strokes < r.putts) r.strokes = r.putts; }
     else autoStrokes(r);
@@ -316,19 +388,24 @@
     toast(`⛳ ${holeIdx() + 1}번홀 ${nm} ${old && key === 'c' ? '다시 ' : ''}등록 (±${Math.round(s.acc)}m) — 다음 라운드부터 핀까지 거리가 나옵니다`, 4000);
     return `${holeIdx() + 1}번홀 ${nm} 등록`;
   }
-  function undoLast() {
-    const r = holeRec(); if (!r || !r.shots.length) return '취소할 샷 기록이 없습니다';
-    const last = r.shots[r.shots.length - 1];
-    let msg;
-    if (repCount(last)) { const k = last.rep.pop(); if (!last.rep.length) delete last.rep; msg = `${PEN_NAME[k]} 재타 기록 취소`; }
-    else { r.shots.pop(); msg = last.pen ? `${last.pen.label} 기록 취소` : r.shots.length ? '마지막 샷 위치 취소' : '티샷 위치 취소'; }
-    autoStrokes(r); save(); render(); toast('↶ ' + msg, 2500);
-    return msg;
+  // 되돌리기용 짧은 이름 — 「15번홀 OB 재타 기록 취소」처럼 대답
+  function undoLabel(c) {
+    const n = targetHole(c) || holeIdx() + 1, pn = c.kind === 'ob' ? 'OB' : '해저드';
+    return `${n}번홀 ` + ({ tee: '티샷 위치', shot: c.on ? '온그린 위치' : '샷 위치', move: c.kind === 'ob' ? 'OB티 이동' : '해저드 드롭', rep: `${pn} 재타 기록`, putts: '퍼트 수',
+      puttLog: '퍼트 거리', score: '스코어', green: '그린 위치', missed: '빠진 샷 넣기' }[c.act] || '기록');
   }
   async function run(cmd) {
     if (cmd.act === 'help') { helpSheet(); return; }
     if (!round() || !course()) { toast('먼저 라운드를 시작하세요 — 골프장을 고르면 말로 기록할 수 있습니다', 3000); return { fail: '먼저 라운드를 시작하세요' }; }
     if (sheet.classList.contains('show')) closeSheet();
+    // 기록하는 명령은 직전 상태를 저장 → 「앱 취소」·↶ 버튼·위쪽 큰 취소 버튼으로 한 번에 되돌림 (실패하면 저장 버림)
+    const undoable = !['undo', 'goto', 'next', 'prev', 'askPen'].includes(cmd.act), ul = undoable && undoLabel(cmd);
+    if (undoable) snap(ul);
+    const res = await runCmd(cmd);
+    if (undoable) { if (!res || typeof res === 'object') dropSnap(); else showUndoFab(ul, 'undo'); }
+    return res;
+  }
+  async function runCmd(cmd) {
     let pre = '', msg = null;
     const r0 = () => holeRec();
     // 홀 번호를 말했으면: 스코어·퍼트는 그 홀에 바로(화면 이동 없이), 나머지는 그 홀로 옮긴 뒤 실행 — 자동 다음 홀 넘김은 안 함
@@ -356,10 +433,11 @@
       card('ok', `<span class="vbig">✅ 확인했습니다 — ${cmd.kind === 'ob' ? 'OB' : '해저드'}</span>어떻게 칠지 말해 주세요: 「이곳은 ${nm}티야」 또는 「${nm}로 다시 치고 있어」`, 9000);
       say(`${nm}티에서 치면 이곳은 ${nm}티야, 같은 자리에서 다시 치면 ${nm}로 다시 치고 있어, 라고 말해 주세요`, () => { if (listening) relisten = true; else listen(true); });   // 지금 듣기가 끝난 뒤 다시 듣기
       return;
-    } else if (cmd.act === 'undo') msg = `${holeIdx() + 1}번홀 ` + undoLast();
+    } else if (cmd.act === 'undo') msg = undoAction() || '되돌릴 기록이 없습니다';
     else if (cmd.act === 'score') msg = setScore(cmd);
     else if (cmd.act === 'puttLog') msg = setPuttLog(cmd);
     else if (cmd.act === 'green') msg = await setGreenHere(cmd.key);
+    else if (cmd.act === 'missed') msg = recoverMissed(cmd.n || 0);
     else if (cmd.act === 'goto') { lastHoleNote = ''; if (cmd.hole - 1 !== holeIdx()) goHole(cmd.hole - 1 - holeIdx()); msg = `${holeIdx() + 1}번홀 파 ${holeDef().par}` + (lastHoleNote ? `. ${lastHoleNote}` : ''); }
     else if (cmd.act === 'next' || cmd.act === 'prev') { lastHoleNote = ''; goHole(cmd.act === 'next' ? 1 : -1); msg = `${holeIdx() + 1}번홀 파 ${holeDef().par}` + (lastHoleNote ? `. ${lastHoleNote}` : ''); }
     else if (cmd.act === 'putts') {
@@ -383,8 +461,18 @@
       if (navigator.vibrate) navigator.vibrate(40);
       return;
     }
+    // 퍼트 거리 이어 말하기 — 휴대폰 인식기는 잠깐만 쉬어도 듣기를 끝내서 「1퍼팅 18미터」(쉼) 「2퍼팅 1.5미터 홀인」이 두 번에 나뉘어 들어옴
+    // (2026-11-29 현장: 퍼트 거리 문장을 잘 못 알아들음). 퍼트를 말한 뒤 10초 안의 이어지는 말은 호출어 없이 앞말에 붙여 다시 해석
+    let cont = false;
+    const pc = putCont && Date.now() < putCont.until && round() && holeIdx() === putCont.idx ? putCont : null;
+    if (pc && !(root.speechSynthesis && speechSynthesis.speaking)) {
+      const base = parsePuttLog(pc.text);
+      const join = alts.map(a => splitWake(a).rest).filter(t => t && !/^\d{1,2}번?홀/.test(t))   // 앱 대답(「13번홀 퍼트…」)이 다시 들린 것은 제외
+        .map(t => pc.text + '/' + t).find(j => { const c = parsePuttLog(j); return c && (!base || c.list.length > base.list.length || (c.end && !base.end)); });
+      if (join) { alts = [join]; cont = true; clearTimeout(putSayT); }
+    }
     // 계속 듣기 + 호출어: 「어플 …」로 시작하거나, 「어플」만 말한 뒤 7초 안의 말만 명령으로
-    if (loop && wakeOn()) {
+    if (loop && wakeOn() && !cont) {
       const armed = Date.now() < wakeUntil;
       if (!armed) {
         const w = alts.map(splitWake).find(x => x.wake);
@@ -416,6 +504,9 @@
         if (gps) say(ack);
       }
       busy = true; busyT = Date.now();
+      // 퍼트 거리를 말했는데 끝(홀인·컨시드)이 없음 = 말이 끊겼을 수 있음 → 이어 듣기 (🎤 누름이면 한 번 더 듣기)
+      const more = c.act === 'puttLog' && !c.end;
+      if (more && !loop) relisten = true;
       const failBuzz = () => { if (navigator.vibrate) navigator.vibrate([400, 150, 400]); beep(330, 0.35); };
       run(c).finally(() => { busy = false; }).then(res => {
         if (res === undefined) { vlog(a, actLabel(c)); if (cardState === 'ok' && c.act === 'help') card(''); return; }
@@ -427,6 +518,14 @@
           say(`기록 안 됨. ${why}. 다시 말해 주세요`); return;
         }
         vlog(a, res);
+        putCont = (c.act === 'puttLog' || c.act === 'putts') && !c.end ? { until: Date.now() + 10000, idx: holeIdx(), text: splitWake(a).rest } : null;
+        clearTimeout(putSayT);
+        if (more) {   // 대답은 4초 늦게 — 이어 말하는 중에 앱 소리가 겹치지 않게 (이어지는 말이 오면 그때 한 번에)
+          beep(660, 0.1);
+          card('ok', `<span class="vbig">✅ ${esc(res.replace(/\. /g, ' · '))}</span><small>더 있으면 이어서 말하세요 — 「2퍼팅 1미터 홀인」·끝은 「홀인」「컨시드」</small>`, 10000);
+          putSayT = setTimeout(() => say(res), 4000);
+          return;
+        }
         card('ok', `<span class="vbig">✅ 기록 완료</span>${esc(res.replace(/\. /g, ' · '))}`, 6000);
         say((gps ? '기록 완료. ' : '') + res);   // 홀 번호가 맨 처음 들리게 (위치 없는 명령은 「확인했습니다」 생략)
       }).catch(e => { vlog(a, '오류 — ' + (e && e.message)); card(''); reportError(e); });
@@ -465,7 +564,7 @@
         if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { autoBlocked = true; micDown('브라우저가 마이크를 막았습니다 (계속 듣기 멈춤)'); }
         return;
       }
-      if (e.error === 'no-speech' && auto) { vlog('', '말소리 없음 (화면 켤 때 자동 듣기)'); card('fail', '<span class="vbig">🔇 말소리가 안 들렸어요</span>🎤를 누르고 바로 말하세요', 4000); }
+      if (e.error === 'no-speech' && auto && !putCont) { vlog('', '말소리 없음 (화면 켤 때 자동 듣기)'); card('fail', '<span class="vbig">🔇 말소리가 안 들렸어요</span>🎤를 누르고 바로 말하세요', 4000); }
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
         if (auto) { autoBlocked = true; micDown('브라우저가 화면 터치 없이 마이크를 켜지 못하게 막았습니다'); }   // 다음에 화면 켤 때 다시 시도(onResume)
         else toast('🎤 마이크 권한이 꺼져 있습니다 — 주소창 왼쪽 자물쇠(또는 휴대폰 설정 → 앱 → 브라우저 → 권한)에서 마이크 허용', 6000);
@@ -531,11 +630,12 @@
         ${ex('트리플 쓰리퍼트', '홀 끝 — 타수·퍼트 한 번에 (보기 투퍼트·파·버디·더블·양파·6타 2퍼트)')}
         ${ex('투 퍼트', '퍼트 수만 입력 (원·투·쓰리 퍼트, 2퍼트)')}
         ${ex('온그린', '그린에 올린 공 옆에서 — 공 위치 기록 + 온그린 (그린 등록된 홀은 「여기야」만 해도 자동 판단)')}
-        ${ex('1퍼팅 18미터 2퍼팅 1.5미터 홀인', '(여유 있을 때) 퍼트 거리까지 — 홀 사진에 「퍼트 ① 18m → ② 1.5m 홀인」. 마지막은 홀인 또는 컨시드·오케이. 「보기 1퍼팅…」처럼 스코어도 함께')}
+        ${ex('1퍼팅 18미터 2퍼팅 1.5미터 홀인', '(여유 있을 때) 퍼트 거리까지 — 홀 사진에 「퍼트 ① 18m → ② 1.5m 홀인」. 번호는 일·첫·첫째·첫 번째·두 번째·이퍼팅·마지막 퍼팅 모두 됨. 마지막은 홀인 또는 컨시드·오케이. 중간에 쉬어도 10초 안에 이어 말하면 붙여서 기록. 「보기 1퍼팅…」처럼 스코어도 함께')}
         ${ex('이곳이 그린이야', '그린 한가운데 서서 — 이 홀 그린 위치 등록 (「그린 앞 끝」「그린 뒤 끝」도)')}
         ${ex('3번홀이야', '그 홀로 이동 (「다음 홀」「이전 홀」「홀 이동이야」 = 다음 홀)')}
         ${ex('3번홀 보기 투퍼트', '지난 홀 스코어를 나중에 — 화면 이동 없이 그 홀에 입력')}
-        ${ex('취소', '마지막 기록 지우기')}
+        ${ex('취소', '방금 기록 되돌리기 — 샷 위치·퍼트·스코어·OB·그린 등록 모두 (기록하면 지도 위쪽에 큰 「↶ 취소」 버튼도 10초 동안)')}
+        ${ex('샷 하나 빠졌어', '샷 위치를 못 누르고 지나갔을 때 — GPS 이동 기록에서 멈췄던 곳을 찾아 넣음 (「두 개 빠졌어」「3번홀 세컨샷 누락」). 틀리면 ✏️ 고치기에서 끌어 옮기기')}
       </table>
       <p class="muted" style="margin:8px 0 0">· 티샷 위치를 깜빡해도 「이곳이야」라고 하면 등록된 티 또는 최근 GPS 이동 기록(티에서 30초 넘게 머문 곳)으로 티를 추정합니다.<br>
       · 한 번 🎤를 써서 마이크를 허용하면, 라운드 중 <b>화면을 다시 켤 때 바로 듣기</b>가 시작됩니다(진동 2번). 바로 말하면 됩니다. ☰ 메뉴에서 끌 수 있습니다.<br>
@@ -554,13 +654,14 @@
       ${contOn() ? `<button data-act="voiceWake">🙋 호출어 「${esc(wakeName())}」 먼저 말하기: <b>${wakeOn() ? '켜짐' : '꺼짐'}</b> <span class="muted">· 계속 듣기에서 잡담 무시</span></button>
       <button data-act="voiceWakeSheet">✏️ 호출어 고르기 <span class="muted">· 지금 「${esc(wakeName())}」</span></button>` : ''}
       <button data-act="voiceAuto">🎤 화면 켜면 바로 듣기: <b>${autoOn() ? '켜짐' : '꺼짐'}</b> <span class="muted">· 라운드 중</span></button>
-      <button data-act="voiceSpeak">🔊 기록 결과 소리로 알림: <b>${speakOn() ? '켜짐' : '꺼짐'}</b></button>` : ''}`;
+      <button data-act="voiceSpeak">🔊 기록 결과 소리로 알림: <b>${speakOn() ? '켜짐' : '꺼짐'}</b></button>` : ''}
+      <button data-act="voiceKnockSheet">📳 휴대폰 톡톡 두 번 = 「여기야」: <b>${knockOn() ? '켜짐' : '꺼짐'}</b> <span class="muted">· 화면 켜진 동안</span></button>`;
   }
   function wakeSheet() {
     const cur = wakeName();
     openSheet(`<h3>🙋 호출어 고르기</h3>
       <p class="muted" style="margin:0 0 6px">계속 듣기에서 명령 앞에 먼저 부르는 말입니다. 「<b>${esc(cur)}</b>, 여기야」처럼 한 번에, 또는 「${esc(cur)}」 → (네!) → 「여기야」. 동반자 잡담에 잘 안 나오는 말일수록 좋습니다.</p>
-      <div class="list">${WAKE_CHOICES.map(w => `<button data-act="voiceWakePick" data-id="${w}" class="${w === cur ? 'primary' : ''}">${w === cur ? '✅ ' : ''}「${w}」${w === DEFAULT_WAKE ? ' <span class="muted">(기본 · 「앱」으로 들려도 인정)</span>' : ''}</button>`).join('')}
+      <div class="list">${WAKE_CHOICES.map(w => `<button data-act="voiceWakePick" data-id="${w}" class="${w === cur ? 'primary' : ''}">${w === cur ? '✅ ' : ''}「${w}」${w === DEFAULT_WAKE ? ' <span class="muted">(기본 · 「엡」「앞」「어플」로 들려도 인정)</span>' : ''}</button>`).join('')}
         <button data-act="voiceWakeWord">✏️ 직접 입력 ${WAKE_CHOICES.includes(cur) ? '' : `<span class="muted">· 지금 「${esc(cur)}」</span>`}</button>
         <button data-act="menu">← 메뉴</button></div>`);
   }
@@ -592,9 +693,18 @@
     else if (a === 'voiceTry') { closeSheet(); listen(false); }
     else if (a === 'voiceAuto') { store.voiceAuto = !autoOn(); save(); openMenu(); }
     else if (a === 'voiceSpeak') { store.voiceSpeak = !speakOn(); save(); openMenu(); }
+    else if (a === 'voiceKnockSheet') knockSheet();
+    else if (a === 'voiceKnock') { setKnock(!knockOn()); knockSheet(); }
+    else if (a === 'voiceKnockLv') { store.voiceKnockLv = +id; save(); knockFeed = knockDetector(KNOCK_TH[knockLv()]); knockSheet(); }
+    else if (a === 'voiceKnockTest') {
+      closeSheet(); knockTest = Date.now(); knockMax = 0; knockFeed = knockDetector(KNOCK_TH[knockLv()]);
+      card('listen', '<span class="vbig">🧪 휴대폰 뒷면을 톡톡 두 번 해 보세요</span><small>10초 동안 · 위치는 기록하지 않음</small>', 10000);
+      setTimeout(() => { if (!knockTest) return; knockTest = 0; knockFeed = knockDetector(KNOCK_TH[knockLv()]);
+        if (cardState === 'listen') card('fail', `<span class="vbig">🧪 시험 끝</span>가장 센 흔들림 ${knockMax.toFixed(1)} · 기준 ${KNOCK_TH[knockLv()]} — 인식이 안 됐으면 「민감」으로`, 6000); }, 10000);
+    }
     else if (a === 'voiceWake') { store.voiceWake = !wakeOn(); save(); openMenu(); toast(wakeOn() ? `🙋 호출어 켜짐 — 「${wakeName()}, 여기야」처럼 말하세요` : '호출어 꺼짐 — 짧은 명령은 바로 기록 (잡담 오인식 주의)', 3500); }
     else if (a === 'voiceWakeWord') {
-      const v = prompt(`호출어를 입력하세요 (한글 2~5자, 평소 잘 안 쓰는 말 — 예: 어플·부엉이·코끼리·펭귄)\n지금: ${wakeName()}`, wakeName());
+      const v = prompt(`호출어를 입력하세요 (한글 2~5자, 평소 잘 안 쓰는 말 — 예: 앱·어플·부엉이·코끼리·펭귄)\n지금: ${wakeName()}`, wakeName());
       if (v == null) return true;
       const w = norm(v);
       if (!/^[가-힣]{2,5}$/.test(w) && w !== '앱') toast('한글 2~5자로 입력하세요 (띄어쓰기 없이)', 3000);
@@ -642,5 +752,50 @@
     if (document.visibilityState === 'hidden') { clearTimeout(loopTimer); loopTimer = 0; if (listening) dropRec(); }
   });
   paint();
+  // ---------- 📳 톡톡 두 번 = 「여기야」 ----------
+  // 화면이 켜져 있고 라운드 중일 때만 (화면이 꺼지면 브라우저가 센서를 주지 않음). ☰에서 켜기·세기 고르기·시험
+  const knockOn = () => store.voiceKnock === true, knockLv = () => store.voiceKnockLv || 2;
+  let knockFeed = knockDetector(KNOCK_TH[knockLv()]), knockTest = 0, knockMax = 0, gEst = null;
+  function onMotion(e) {
+    if (!knockOn() && !knockTest) return;
+    let m;
+    const a = e.acceleration;
+    if (a && a.x != null) m = Math.hypot(a.x, a.y, a.z);
+    else {   // 중력 뺀 값이 없는 기기: 중력을 천천히 따라가는 평균을 빼서 충격만
+      const g = e.accelerationIncludingGravity; if (!g || g.x == null) return;
+      gEst = gEst ? gEst.map((v, i) => v * 0.9 + [g.x, g.y, g.z][i] * 0.1) : [g.x, g.y, g.z];
+      m = Math.hypot(g.x - gEst[0], g.y - gEst[1], g.z - gEst[2]);
+    }
+    const t = e.timeStamp || Date.now();
+    if (knockTest) {
+      knockMax = Math.max(knockMax, m);
+      if (knockFeed(t, m)) { if (navigator.vibrate) navigator.vibrate([60, 40, 60]); card('ok', `<span class="vbig">📳 톡톡 인식!</span>세기 ${knockMax.toFixed(1)} — 이 세기로 쓰면 됩니다`, 4000); knockMax = 0; }
+      return;
+    }
+    if (!knockFeed(t, m)) return;
+    if (document.visibilityState !== 'visible' || !round() || busy || measuring || (typeof setup !== 'undefined' && setup)) return;
+    if (sheet.classList.contains('show')) return;   // 메뉴·창이 열려 있으면 (손가락으로 누르는 중) 무시
+    handle(['톡톡 여기야'], false);   // 말로 「여기야」와 똑같이: 진동·대답·위치 측정·일지
+  }
+  function setKnock(on) {
+    const go = () => { store.voiceKnock = on; save(); knockFeed = knockDetector(KNOCK_TH[knockLv()]); openMenu();
+      toast(on ? '📳 톡톡 두 번 = 「여기야」 켜짐 — 화면이 켜진 채로 휴대폰 뒷면을 두 번 톡톡 (☰ → 📳 시험으로 세기 확인)' : '📳 톡톡 꺼짐', 5000); };
+    // 아이폰은 센서 허락을 화면 터치 순간에 받아야 함
+    if (on && typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function')
+      DeviceMotionEvent.requestPermission().then(r => { if (r === 'granted') go(); else toast('📳 동작 센서 허용이 필요합니다', 4000); }).catch(() => toast('📳 동작 센서를 켜지 못했습니다', 4000));
+    else go();
+  }
+  function knockSheet() {
+    const lv = knockLv();
+    openSheet(`<h3>📳 톡톡 두 번 = 「여기야」</h3>
+      <p class="muted" style="margin:0 0 8px">공 옆에서 화면이 켜진 휴대폰 <b>뒷면을 손가락으로 톡톡 두 번</b> → 「여기야」라고 말한 것과 같이 위치를 기록합니다(진동 2번 + 대답).<br>
+      · 화면이 꺼져 있으면 안 됩니다(브라우저가 센서를 주지 않음) · 걷는 중·카트 진동·주머니에 넣을 때는 무시하도록 앞뒤가 조용한 톡톡만 인정 · 잘못 기록되면 「취소」</p>
+      <div class="list">
+        <button data-act="voiceKnock" class="${knockOn() ? '' : 'primary'}">📳 톡톡 기록: <b>${knockOn() ? '켜짐' : '꺼짐'}</b></button>
+        ${[1, 2, 3].map(n => `<button data-act="voiceKnockLv" data-id="${n}" class="${n === lv ? 'primary' : ''}">${n === lv ? '✅ ' : ''}${['', '민감 (살짝 톡톡)', '보통', '둔감 (세게 톡톡 · 잘못 기록이 잦으면)'][n]}</button>`).join('')}
+        <button data-act="voiceKnockTest">🧪 시험 — 10초 동안 톡톡 해 보기 (기록 안 함)</button>
+        <button data-act="menu">← 메뉴</button></div>`);
+  }
+  if (typeof root.addEventListener === 'function') root.addEventListener('devicemotion', onMotion);
   root.GolfVoice = { listen, onResume, onRoundStart, setCont, menuHtml, onAct, run, say, spoken, vlog, isListening: () => listening, isLooping: () => loopWanted(), isBusy: () => busy };
 })(typeof window !== 'undefined' ? window : globalThis);
