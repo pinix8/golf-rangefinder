@@ -172,8 +172,8 @@
         ${m.role === 'admin' ? '' : `<button data-act="au-del" data-name="${esc(m.name)}" style="flex:0 0 auto">삭제</button>`}</div>`).join('')}
       <h3>골프장 파 DB — ${PAR_DB.length}곳</h3>
       <div class="list"><button data-act="au-edit" data-name="">＋ 새 골프장 추가</button>
-        <button data-act="au-upload">📤 courses-kr.js 파일로 일괄 업로드</button>
-        <input type="file" id="auFile" accept=".js,.json" style="display:none">
+        <label for="auFile" style="display:block;padding:12px;border:1px dashed #6a8;border-radius:10px;margin:6px 0;cursor:pointer">📤 courses-kr.js 파일로 일괄 업로드 — 아래 「파일 선택」을 눌러 courses-kr.js를 고르세요
+          <input type="file" id="auFile" style="display:block;margin-top:8px;font-size:15px;width:100%"></label>
         <button data-act="close">닫기</button></div>
       <p class="muted">기존 골프장 파 수정: 골프장 검색 → 골프장 선택 → 「👑 서버 파 정보 수정」</p>`);
   }
@@ -253,7 +253,6 @@
       if (confirm(`「${n}」 골프장을 서버에서 삭제할까요?`)) sb.from('courses').delete().eq('name', n).then(async ({ error }) => {
         toast(error ? '삭제 실패: ' + error.message : '삭제했습니다'); await loadCourses().catch(() => {}); adminSheet(); });
     }
-    else if (a === 'au-upload') document.getElementById('auFile').click();
   });
   box.addEventListener('change', e => { if (e.target.id === 'auFile' && e.target.files[0] && isAdmin()) uploadFile(e.target.files[0]); });
 
