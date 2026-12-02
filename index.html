@@ -246,14 +246,14 @@
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="osm.js?v=21"></script>
-<script src="elev.js?v=2"></script>
+<script src="elev.js?v=3"></script>
 <script src="yardage-osm.js?v=1" onerror="window.YARDAGE_OSM = {}"></script>
 <script>
 'use strict';
 
 // ---------- 저장소 ----------
 const KEY = 'golfRangefinder.v1';
-const APP_VER = 'v59';   // sw.js CACHE 버전과 함께 올림 — 메뉴 하단에 표시(휴대폰에 새 버전이 받아졌는지 확인용)
+const APP_VER = 'v60';   // sw.js CACHE 버전과 함께 올림 — 메뉴 하단에 표시(휴대폰에 새 버전이 받아졌는지 확인용)
 const store = load();
 function load() {
   try {
@@ -306,11 +306,30 @@ function osmPin(c, i) {
   const o = Y[c.src.slice(3)], nine = o && o.osm && o.osm[c.nines[Math.floor(i / 9)]], e = nine && nine[String(i % 9 + 1)];
   return e && Array.isArray(e.pin) && e.pin.length === 2 ? e.pin.slice() : null;
 }
-function holeView(c, i) {
-  const h = c && c.holes && c.holes[i]; if (!h || (h.green && h.green.c)) return h;
-  const p = osmPin(c, i);
-  return p ? { ...h, green: { c: p, est: true } } : h;
+function osmPath(c, i) {
+  const Y = window.YARDAGE_OSM;
+  if (!Y || !c || typeof c.src !== 'string' || !c.src.startsWith('db:') || !Array.isArray(c.nines)) return null;
+  const o = Y[c.src.slice(3)], nine = o && o.osm && o.osm[c.nines[Math.floor(i / 9)]], e = nine && nine[String(i % 9 + 1)];
+  return e && Array.isArray(e.path) && e.path.length > 1 ? e.path : null;
 }
+function holeView(c, i) {
+  const h = c && c.holes && c.holes[i]; if (!h) return h;
+  const path = !h.tee || !(h.green && h.green.c) ? osmPath(c, i) : null;
+  const teeEst = !h.tee && path ? path[0].slice() : null;   // v60: 티 미등록이면 OSM 홀 선 시작점을 추정 티로(고저차 미리보기용)
+  if (h.green && h.green.c) return teeEst ? { ...h, teeEst } : h;
+  const p = osmPin(c, i);
+  return p ? { ...h, green: { c: p, est: true }, teeEst } : (teeEst ? { ...h, teeEst } : h);
+}
+// v60: 높이 지도를 다 받으면 — 다시보기 중이면 그 홀을, 스코어카드가 열려 있으면 카드를, 아니면 화면을 다시 그림
+// (예전엔 진행 중 라운드가 없으면 render()가 일찍 끝나 지난 라운드 다시보기에 고저차가 끝내 안 붙었음 — 2026-12-02 뉴서울 제보)
+let lastCard = null;
+window.onGolfElev = () => {
+  try {
+    if (review) { showHoleTrack(review.hi, review.i); return; }
+    if (lastCard && sheet.classList.contains('show') && box.querySelector('.himg')) { const y = box.scrollTop; showCard(...lastCard); box.scrollTop = y; return; }
+    render();
+  } catch (e) { reportError(e); }
+};
 
 // ---------- 지도 ----------
 const map = L.map('map', { zoomControl: false, attributionControl: true, zoomSnap: 0.25 }).setView([37.5, 127.0], 16);
@@ -522,6 +541,7 @@ function render() {
   if (!c) {
     $('holeTitle').innerHTML = '<b>골프 거리측정</b><small>☰ 메뉴에서 코스를 선택하세요</small>';
     ['dPin', 'dF', 'dC', 'dB', 'dHole', 'dLast'].forEach(id => { $(id).textContent = '—'; });
+    $('dElev').textContent = '';
     paintStrokes(null); $('putts').textContent = 0; $('shotList').textContent = '';
     $('lastShot').style.display = 'none'; $('endBtn').style.display = 'none'; $('photoBtn').style.display = 'none'; $('holeDoneBtn').style.display = 'none'; $('panel').classList.remove('nogreen');
     return;
@@ -539,10 +559,15 @@ function renderHole($, c, h, r) {
   $('dC').textContent = me && g.c ? fmt(haversine(me, g.c)) : '—';
   $('dB').textContent = me && g.b ? fmt(haversine(me, g.b)) : '—';
   const estPin = !g.c && !!pin;   // 그린 미등록이지만 OSM 홀 선으로 추정한 핀
+  { const bp = pin || (r.shots[0] && r.shots[0].p) || h.tee || me, bd = elevBadge(bp), sm = $('holeTitle').querySelector('small'); if (bd && sm) sm.textContent += ' · ' + bd; }
   if (me && typeof GolfElev !== 'undefined') GolfElev.at(me);   // 신호 있을 때 그 골프장 높이 지도를 미리 받아 둠
   $('dPin').textContent = me && pin ? fmt(haversine(me, pin)) : (pin ? '—' : '그린 위치 미등록 — 탭하여 등록');
   $('dPin').parentElement.classList.toggle('nogreen', !pin);
-  { const ed = me && pin ? elevDiff(me, pin) : null; $('dElev').textContent = ed == null ? '' : elevText(ed, haversine(me, pin)); }
+  { const ed = me && pin ? elevDiff(me, pin) : null, hv0 = holeView(c, holeIdx());
+    const tp = r.shots.length ? r.shots[0].p : h.tee || (hv0 && hv0.teeEst);
+    const te = ed == null && pin && tp ? elevDiff(tp, pin) : null;   // v60: 골프장 밖(집 등)에서 볼 때 — 티→핀 고저차 미리보기
+    $('dElev').textContent = ed != null ? elevText(ed, haversine(me, pin))
+      : te != null ? `티→핀 ${Math.abs(te) < 1 ? '평지' : `${te > 0 ? '↗ 오르막' : '↘ 내리막'} ${Math.abs(te).toFixed(0)}m`} (미리보기)` : ''; }
   $('panel').classList.toggle('nogreen', !pin);
   $('panel').classList.toggle('estpin', estPin);
   $('panel').classList.toggle('noshot', !r.shots.length);
@@ -555,10 +580,12 @@ function renderHole($, c, h, r) {
 
   const shots = r.shots;
   // 홀 전장: 기록한 티샷 지점(없으면 등록된 티, 그것도 없으면 현재 위치) → 핀
-  const teeP = shots.length ? shots[0].p : h.tee;
+  const teeP = shots.length ? shots[0].p : h.tee, teeE = !teeP ? (holeView(c, holeIdx()) || {}).teeEst : null;
   const teeEl = pin && teeP ? elevDiff(teeP, pin) : null;   // 티 → 핀 고저차 (제목에 두면 좁은 화면에서 잘림)
-  $('dHole').textContent = pin && teeP ? fmt(haversine(teeP, pin)) + unitLbl() + (teeEl == null || Math.abs(teeEl) < 1 ? '' : ` · ${teeEl > 0 ? '↗' : '↘'}${Math.abs(teeEl).toFixed(0)}m`)
-    : card ? `${fmt(card.m)}${unitLbl()} (${card.tee}티 카드)` : pin && me ? '티에서 「티샷 위치」' : '—';
+  { const tE = pin && teeE ? elevDiff(teeE, pin) : null;
+  $('dHole').textContent = (pin && teeP ? fmt(haversine(teeP, pin)) + unitLbl() + (teeEl == null || Math.abs(teeEl) < 1 ? '' : ` · ${teeEl > 0 ? '↗' : '↘'}${Math.abs(teeEl).toFixed(0)}m`)
+    : card ? `${fmt(card.m)}${unitLbl()} (${card.tee}티 카드)` : pin && me ? '티에서 「티샷 위치」' : '—')
+    + (teeP || tE == null || Math.abs(tE) < 1 ? '' : ` · ${tE > 0 ? '↗' : '↘'}${Math.abs(tE).toFixed(0)}m(추정 티)`); }
   $('dLast').textContent = me && shots.length ? fmt(haversine(shots[shots.length - 1].p, me)) + unitLbl() : '—';
   const n = shots.length - 1, nums = shotNums(shots), lastS = shots[n], next = shotsStrokes(shots) + 1;
   if (n >= 1 || repCount(lastS)) {
@@ -666,6 +693,8 @@ function legText(shots, k) { const s = shots[k]; return s.pen ? `${PEN_NAME[s.pe
 function measureText(ref, m, pin) {
   return [ref ? `나→여기 ${fmt(haversine(ref, m))}${elevTag(ref, m)}` : '', pin ? `여기→핀 ${fmt(haversine(m, pin))}${elevTag(m, pin)}` : ''].filter(Boolean).join('<br>');
 }
+// v60: 이 지점이 고저차(높이) 지도 안인지 — 「⛰ 고저차 지도 있음」/「고저차 지도 없음」, 목록 아직 못 받았으면 ''
+function elevBadge(p) { const v = p && typeof GolfElev !== 'undefined' ? GolfElev.covers(p) : null; return v === true ? '⛰ 고저차 지도 있음' : v === false ? '고저차 지도 없음' : ''; }
 function elevTag(a, b) { const d = a && b ? elevDiff(a, b) : null; return d == null || Math.abs(d) < 1 ? '' : ` (${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(0)}m)`; }
 const repText = s => repCount(s) ? s.rep.map(k => PEN_NAME[k]).join('·') + ` 재타 +${repCount(s)}` : '';
 function pinName(v, lr) { return (v === 0 ? '앞핀' : v === 50 ? '중핀' : v === 100 ? '뒤핀' : `핀 ${v}%`) + (lr < 0 ? ' 좌측' : lr > 0 ? ' 우측' : ''); }
@@ -725,13 +754,14 @@ function showHoleTrack(hi, i) {
   const rd = store.history[hi], c = rd && rd.courseSnapshot; if (!c) return;
   const rec = rd.holes[i], hv = holeView(c, i), g = hv.green || {}, pin = pinOf(g, rec.pin, rec.pinLR, pinFrom(hv, rec));
   review = { hi, i };
+  if (rec.shots[0] && typeof GolfElev !== 'undefined') GolfElev.at(rec.shots[0].p);   // 높이 지도 미리 받기 → 받으면 onGolfElev가 이 홀 다시 그림
   closeSheet(); drawLayers();
   fitTrack([...rec.shots.map(s => s.p), ...(pin ? [pin] : [])]);
   const legs = rec.shots.slice(1).map((s, k) => `${shotLabel(rec.shots, k + 1)} <b>${legText(rec.shots, k + 1)}</b>${repCount(s) ? ` (${repText(s)})` : ''}`).join(' → ');
   const diff = rec.strokes ? rec.strokes - c.holes[i].par : null;
   let p = document.getElementById('reviewBar');
   if (!p) { p = document.createElement('div'); p.id = 'reviewBar'; document.body.appendChild(p); }
-  p.innerHTML = `<b>${i + 1}번홀 · Par ${c.holes[i].par}</b> · ${rec.strokes || '-'}타${diff == null ? '' : ` (${diff > 0 ? '+' : ''}${diff})`} · ${rec.putts}퍼트
+  p.innerHTML = `<b>${i + 1}번홀 · Par ${c.holes[i].par}</b> · ${rec.strokes || '-'}타${diff == null ? '' : ` (${diff > 0 ? '+' : ''}${diff})`} · ${rec.putts}퍼트${(bd => bd ? ` <span class="muted">· ${bd}</span>` : '')(elevBadge((rec.shots[0] && rec.shots[0].p) || pin))}
     <div style="margin:4px 0">${(sv => sv ? `<div class="himg" data-i="${i}">${sv}</div>` : '')(shotFlowSvg(rec, hv)) || (legs ? legs + ` <span class="muted">(${unitLbl()})</span>` : '<span class="muted">기록된 샷 위치가 없습니다</span>')}</div>
     <div class="row" style="margin:0"><button data-rv="prev">◀ 이전 홀</button><button data-rv="next">다음 홀 ▶</button><button data-rv="card">스코어카드</button><button data-rv="close">닫기</button></div>`;
   p.style.display = 'block';
@@ -2007,6 +2037,8 @@ function editCourse(id) {
 
 function showCard(rd, c, hi) {   // hi: 지난 라운드 인덱스(있으면 홀을 눌러 궤적 다시보기)
   if (!rd || !c) return;
+  lastCard = [rd, c, hi];
+  { const f = rd.holes.find(h => h.shots && h.shots.length); if (f && typeof GolfElev !== 'undefined') GolfElev.at(f.shots[0].p); }   // 높이 지도 미리 받기 → 받으면 onGolfElev가 카드 다시 그림
   const row = (from, to, label) => {
     let par = 0, st = 0, pt = 0, cells = '';
     for (let i = from; i < to; i++) {
@@ -2188,7 +2220,7 @@ function isBlankTile(img) {
 const holeImgCache = new Map();
 async function holeImageURL(rec, hd, meta) {   // meta: { i, course, date } → dataURL(jpeg) 또는 null
   if (/jsdom/i.test(navigator.userAgent) || !rec || rec.shots.length < 2) return null;
-  const key = JSON.stringify([meta.i, meta.date, rec.shots.map(s => [s.p, s.pen, s.rep]), rec.putts, rec.puttLog, rec.strokes, rec.pin, hd.green, hd.par, store.unit]);
+  const key = JSON.stringify([meta.i, meta.date, rec.shots.map(s => [s.p, s.pen, s.rep]), rec.putts, rec.puttLog, rec.strokes, rec.pin, hd.green, hd.par, store.unit, typeof GolfElev !== 'undefined' ? GolfElev.ready() : 0]);
   if (holeImgCache.has(key)) return holeImgCache.get(key);
   const W = IMG_W, H = IMG_H, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const ctx = cv.getContext('2d'); if (!ctx) return null;
