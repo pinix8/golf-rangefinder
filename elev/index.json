@@ -1987,5 +1987,18 @@
   "height": 331,
   "step_m": 5.0,
   "src": "Copernicus DEM GLO-30 (30m DSM, ESA) — 수치지형도 없는 지역"
+ },
+ {
+  "id": "jayuro",
+  "name": "자유로CC",
+  "file": "jayuro.png",
+  "n": 38.0125,
+  "s": 37.99058120733022,
+  "w": 126.9383,
+  "e": 126.95842095303425,
+  "width": 354,
+  "height": 489,
+  "step_m": 5.0,
+  "src": "Copernicus DEM GLO-30 (30m DSM, ESA) — 수치지형도 없는 지역"
  }
 ]
