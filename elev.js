@@ -5,12 +5,14 @@
 //   GolfElev.at([lat, lng]) → 높이(m) 또는 null(자료 없는 곳·아직 안 읽음). 처음 필요할 때 그 골프장 파일만 읽고, 다 읽으면 화면 다시 그림
 //   만드는 법: tools/research/elev-grid.py (2026-11-30 뉴서울CC부터)
 (function (root) {
-  let list = null, listing = null;
-  const grids = {};   // id → { meta, data: Float32Array | null, loading }
+  let list = null, listing = null, listFailAt = 0;
+  const grids = {};   // id → { meta, data: Float32Array | null, loading, failAt }
+  const RETRY_MS = 15000;   // 골프장 통신이 약해 받기에 실패하면 15초 뒤 다시 시도 (v58 — 예전엔 한 번 실패하면 앱을 다시 켤 때까지 고저차가 꺼짐)
   function loadList() {
-    if (list || listing || typeof fetch !== 'function') return;
-    listing = fetch('elev/index.json').then(r => r.ok ? r.json() : []).then(j => { list = Array.isArray(j) ? j : []; if (typeof root.render === 'function') root.render(); })
-      .catch(() => { list = []; });
+    if (list || listing || typeof fetch !== 'function' || Date.now() - listFailAt < RETRY_MS) return;
+    listing = fetch('elev/index.json').then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(j => { list = Array.isArray(j) ? j : []; listing = null; if (typeof root.render === 'function') root.render(); })
+      .catch(() => { listing = null; listFailAt = Date.now(); });
   }
   function decode(meta, rgba) {   // RGBA 바이트 → 높이 배열 (자료 없음 = NaN)
     const n = meta.width * meta.height, out = new Float32Array(n);
@@ -22,7 +24,7 @@
   }
   function loadGrid(meta) {
     const g = grids[meta.id] || (grids[meta.id] = { meta, data: null, loading: false });
-    if (g.data || g.loading || typeof Image === 'undefined') return g;
+    if (g.data || g.loading || typeof Image === 'undefined' || Date.now() - (g.failAt || 0) < RETRY_MS) return g;
     g.loading = true;
     const img = new Image();
     img.onload = () => {
@@ -34,7 +36,7 @@
       } catch (e) { /* 캔버스를 못 쓰는 환경 — 고저차 없이 */ }
       g.loading = false;
     };
-    img.onerror = () => { g.loading = false; };
+    img.onerror = () => { g.loading = false; g.failAt = Date.now(); };
     img.src = 'elev/' + meta.file;
     return g;
   }

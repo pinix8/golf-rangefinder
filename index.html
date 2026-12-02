@@ -85,6 +85,8 @@
   #noGreenBar { display: none; background: #0d2016; border: 1px solid #5a4a14; color: var(--warn); border-radius: 10px; padding: 8px 10px; font-size: 14px; cursor: pointer; }
   #panel.nogreen .dist, #panel.nogreen .live > div:first-child { display: none; }
   #panel.nogreen #noGreenBar { display: block; }
+  #panel.estpin #estPinBar { display: block; }
+  #estPinBar { display: none; color: #cfd8d2; font-size: 12px; margin: 0 0 4px; cursor: pointer; }
   #panel.nogreen.noshot .live { display: none; }
   .actions button { flex: 1; padding: 11px 4px; font-size: 14px; }
   .score { display: flex; gap: 8px; margin-top: 6px; }
@@ -203,6 +205,7 @@
 
 <div id="panel">
   <div id="noGreenBar">📍 그린 위치 미등록 <span class="muted">· 여기를 누르거나 지도에서 그린을 탭해 등록 (등록하면 핀까지 거리)</span></div>
+  <div id="estPinBar">📍 그린 미등록 — 지도 자료(OSM)로 <b>추정한 핀</b> 거리·고저차입니다 <span class="muted">· 눌러서 그린 등록하면 더 정확</span></div>
   <div class="dist">
     <div class="big"><div class="lbl" id="pinLbl">핀까지</div><div class="num" id="dPin">—</div><div class="elev" id="dElev"></div></div>
     <div class="fcb">
@@ -243,13 +246,14 @@
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="osm.js?v=21"></script>
-<script src="elev.js?v=1"></script>
+<script src="elev.js?v=2"></script>
+<script src="yardage-osm.js?v=1" onerror="window.YARDAGE_OSM = {}"></script>
 <script>
 'use strict';
 
 // ---------- 저장소 ----------
 const KEY = 'golfRangefinder.v1';
-const APP_VER = 'v56';   // sw.js CACHE 버전과 함께 올림 — 메뉴 하단에 표시(휴대폰에 새 버전이 받아졌는지 확인용)
+const APP_VER = 'v58';   // sw.js CACHE 버전과 함께 올림 — 메뉴 하단에 표시(휴대폰에 새 버전이 받아졌는지 확인용)
 const store = load();
 function load() {
   try {
@@ -291,7 +295,21 @@ const holeDef = () => course() && course().holes[holeIdx()];
 const holeRec = () => round() && round().holes[holeIdx()];
 
 function pinPoint() {
-  return holeDef() ? pinOf(holeDef().green, holeRec().pin, holeRec().pinLR, pinFrom(holeDef(), holeRec())) : null;
+  const hv = holeView(course(), holeIdx());
+  return hv ? pinOf(hv.green, holeRec().pin, holeRec().pinLR, pinFrom(hv, holeRec())) : null;
+}
+// 그린 미등록 홀의 「추정 핀」 (v58) — 내장 OSM 홀 선(yardage-osm.js: 뉴서울CC 등)의 그린 쪽 끝점.
+// 직접 등록한 그린이 항상 우선이고, 저장된 코스는 바꾸지 않음(보여 줄 때만 씀) → 지난 라운드 다시보기에도 그대로 적용
+function osmPin(c, i) {
+  const Y = window.YARDAGE_OSM;
+  if (!Y || !c || typeof c.src !== 'string' || !c.src.startsWith('db:') || !Array.isArray(c.nines)) return null;
+  const o = Y[c.src.slice(3)], nine = o && o.osm && o.osm[c.nines[Math.floor(i / 9)]], e = nine && nine[String(i % 9 + 1)];
+  return e && Array.isArray(e.pin) && e.pin.length === 2 ? e.pin.slice() : null;
+}
+function holeView(c, i) {
+  const h = c && c.holes && c.holes[i]; if (!h || (h.green && h.green.c)) return h;
+  const p = osmPin(c, i);
+  return p ? { ...h, green: { c: p, est: true } } : h;
 }
 
 // ---------- 지도 ----------
@@ -520,16 +538,19 @@ function renderHole($, c, h, r) {
   $('dF').textContent = me && g.f ? fmt(haversine(me, g.f)) : '—';
   $('dC').textContent = me && g.c ? fmt(haversine(me, g.c)) : '—';
   $('dB').textContent = me && g.b ? fmt(haversine(me, g.b)) : '—';
-  $('dPin').textContent = me && pin ? fmt(haversine(me, pin)) : (g.c ? '—' : '그린 위치 미등록 — 탭하여 등록');
-  $('dPin').parentElement.classList.toggle('nogreen', !g.c);
+  const estPin = !g.c && !!pin;   // 그린 미등록이지만 OSM 홀 선으로 추정한 핀
+  if (me && typeof GolfElev !== 'undefined') GolfElev.at(me);   // 신호 있을 때 그 골프장 높이 지도를 미리 받아 둠
+  $('dPin').textContent = me && pin ? fmt(haversine(me, pin)) : (pin ? '—' : '그린 위치 미등록 — 탭하여 등록');
+  $('dPin').parentElement.classList.toggle('nogreen', !pin);
   { const ed = me && pin ? elevDiff(me, pin) : null; $('dElev').textContent = ed == null ? '' : elevText(ed, haversine(me, pin)); }
-  $('panel').classList.toggle('nogreen', !g.c);
+  $('panel').classList.toggle('nogreen', !pin);
+  $('panel').classList.toggle('estpin', estPin);
   $('panel').classList.toggle('noshot', !r.shots.length);
   const done = r.strokes > 0 && r.putts > 0, hb = $('holeDoneBtn'), hi = holeIdx();
   hb.style.display = done ? 'block' : 'none';
   document.querySelectorAll('#panel .actions').forEach(el => { el.style.display = done ? 'none' : ''; });
   if (done) hb.innerHTML = hi < 17 ? `✅ ${hi + 1}번홀 끝 · ${r.strokes}타 ${scoreName(r.strokes, h.par)} — <b>${hi + 2}번홀로 ▶</b>` : `🏁 18번홀 끝 · ${r.strokes}타 — <b>라운드 끝내기</b>`;
-  $('pinLbl').textContent = `핀까지 (${unitLbl()}) · ${pinName(r.pin, r.pinLR)}`;
+  $('pinLbl').textContent = estPin ? `핀까지 (${unitLbl()}) · 추정` : `핀까지 (${unitLbl()}) · ${pinName(r.pin, r.pinLR)}`;
   document.querySelectorAll('[data-pin]').forEach(b => b.classList.toggle('on', +b.dataset.pin === r.pin && +b.dataset.lr === (r.pinLR || 0)));
 
   const shots = r.shots;
@@ -641,6 +662,10 @@ const penaltyOf = shots => (shots || []).reduce((a, s) => a + (s.pen ? s.pen.add
 function shotLabel(shots, k, nums) { const s = shots[k]; return !k ? (s.est ? '티(추정)' : '티') : s.pen ? s.pen.label : `${(nums || shotNums(shots))[k]}샷`; }
 function legText(shots, k) { const s = shots[k]; return s.pen ? `${PEN_NAME[s.pen.kind]} +${s.pen.add}` : `${fmt(haversine(shots[k - 1].p, s.p))}${unitLbl()}${elevTag(shots[k - 1].p, s.p)}`; }
 // 거리 옆 고저차 「 (+15m)」「 (−8m)」 — a에서 b로 갈 때 오르막 +, 내리막 − (높이 지도 있는 골프장만, 1m 미만은 생략) · 2026-11-30 사용자 요청: 모든 거리에
+// 지도 탭 측정점 글자: 「나→여기 150 (+8m)<br>여기→핀 120 (−3m)」 (v58: 고저차 추가)
+function measureText(ref, m, pin) {
+  return [ref ? `나→여기 ${fmt(haversine(ref, m))}${elevTag(ref, m)}` : '', pin ? `여기→핀 ${fmt(haversine(m, pin))}${elevTag(m, pin)}` : ''].filter(Boolean).join('<br>');
+}
 function elevTag(a, b) { const d = a && b ? elevDiff(a, b) : null; return d == null || Math.abs(d) < 1 ? '' : ` (${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(0)}m)`; }
 const repText = s => repCount(s) ? s.rep.map(k => PEN_NAME[k]).join('·') + ` 재타 +${repCount(s)}` : '';
 function pinName(v, lr) { return (v === 0 ? '앞핀' : v === 50 ? '중핀' : v === 100 ? '뒤핀' : `핀 ${v}%`) + (lr < 0 ? ' 좌측' : lr > 0 ? ' 우측' : ''); }
@@ -679,7 +704,7 @@ function drawHole(g, pin, shots) {
   const dot = (p, color, label) => L.circleMarker(p, { radius: 6, color: '#000', weight: 1, fillColor: color, fillOpacity: 1 })
     .bindTooltip(label, { permanent: true, direction: 'right', className: 'lbl-tip', offset: [6, 0] }).addTo(layers);
   if (g.f) dot(g.f, '#ffd84d', '앞');
-  if (g.c) dot(g.c, '#ffffff', '중');
+  if (g.c) dot(g.c, '#ffffff', g.est ? '추정 핀' : '중');
   if (g.b) dot(g.b, '#ff8a4d', '뒤');
   if (pin) L.marker(pin, { icon: L.divIcon({ html: '<div style="font-size:26px;transform:translate(-4px,-22px)">🚩</div>', className: '' }) }).addTo(layers);
   if (!shots.length) return;
@@ -698,7 +723,7 @@ function fitTrack(pts) { if (pts.length > 1) map.fitBounds(pts, { padding: [70, 
 let review = null;   // { hi, i } — store.history 인덱스, 홀 인덱스
 function showHoleTrack(hi, i) {
   const rd = store.history[hi], c = rd && rd.courseSnapshot; if (!c) return;
-  const rec = rd.holes[i], g = c.holes[i].green || {}, pin = pinOf(g, rec.pin, rec.pinLR, pinFrom(c.holes[i], rec));
+  const rec = rd.holes[i], hv = holeView(c, i), g = hv.green || {}, pin = pinOf(g, rec.pin, rec.pinLR, pinFrom(hv, rec));
   review = { hi, i };
   closeSheet(); drawLayers();
   fitTrack([...rec.shots.map(s => s.p), ...(pin ? [pin] : [])]);
@@ -707,7 +732,7 @@ function showHoleTrack(hi, i) {
   let p = document.getElementById('reviewBar');
   if (!p) { p = document.createElement('div'); p.id = 'reviewBar'; document.body.appendChild(p); }
   p.innerHTML = `<b>${i + 1}번홀 · Par ${c.holes[i].par}</b> · ${rec.strokes || '-'}타${diff == null ? '' : ` (${diff > 0 ? '+' : ''}${diff})`} · ${rec.putts}퍼트
-    <div style="margin:4px 0">${(sv => sv ? `<div class="himg" data-i="${i}">${sv}</div>` : '')(shotFlowSvg(rec, c.holes[i])) || (legs ? legs + ` <span class="muted">(${unitLbl()})</span>` : '<span class="muted">기록된 샷 위치가 없습니다</span>')}</div>
+    <div style="margin:4px 0">${(sv => sv ? `<div class="himg" data-i="${i}">${sv}</div>` : '')(shotFlowSvg(rec, hv)) || (legs ? legs + ` <span class="muted">(${unitLbl()})</span>` : '<span class="muted">기록된 샷 위치가 없습니다</span>')}</div>
     <div class="row" style="margin:0"><button data-rv="prev">◀ 이전 홀</button><button data-rv="next">다음 홀 ▶</button><button data-rv="card">스코어카드</button><button data-rv="close">닫기</button></div>`;
   p.style.display = 'block';
   upgradeHoleImgs(p, rd, c);
@@ -728,13 +753,13 @@ document.addEventListener('click', e => {
 function drawLayers() {
   layers.clearLayers();
   if (review) {
-    const rd = store.history[review.hi], rec = rd.holes[review.i], g = rd.courseSnapshot.holes[review.i].green;
-    drawHole(g, pinOf(g, rec.pin, rec.pinLR, pinFrom(rd.courseSnapshot.holes[review.i], rec)), rec.shots); return;
+    const rd = store.history[review.hi], rec = rd.holes[review.i], hv = holeView(rd.courseSnapshot, review.i), g = hv.green;
+    drawHole(g, pinOf(g, rec.pin, rec.pinLR, pinFrom(hv, rec)), rec.shots); return;
   }
   const h = holeDef(); if (!h) return;
   const pin = pinPoint();
   const shots = holeRec().shots;
-  drawHole(h.green, pin, shots);
+  drawHole(holeView(course(), holeIdx()).green, pin, shots);
   if (editShots) drawEditDots(shots);
   const gr = setup === 'c' ? greenGuide() : null;
   if (gr) {   // 그린 찾기 원: 티에서 스코어카드 거리 — 이 원 위(근처)에 있는 그린이 이 홀 그린
@@ -745,11 +770,10 @@ function drawLayers() {
   }
   if (measure) {
     const ref = me || (shots.length ? shots[shots.length - 1].p : null);
-    const lines = [];
-    if (ref) { L.polyline([ref, measure], { color: '#7ee08a', weight: 3 }).addTo(layers); lines.push(`나→여기 ${fmt(haversine(ref, measure))}`); }
-    if (pin) { L.polyline([measure, pin], { color: '#ffd84d', weight: 3 }).addTo(layers); lines.push(`여기→핀 ${fmt(haversine(measure, pin))}`); }
+    if (ref) L.polyline([ref, measure], { color: '#7ee08a', weight: 3 }).addTo(layers);
+    if (pin) L.polyline([measure, pin], { color: '#ffd84d', weight: 3 }).addTo(layers);
     L.circleMarker(measure, { radius: 7, color: '#000', weight: 2, fillColor: '#7ee08a', fillOpacity: 1 })
-      .bindTooltip(lines.join('<br>') || '측정점', { permanent: true, direction: 'top', className: 'lbl-tip', offset: [0, -8] }).addTo(layers);
+      .bindTooltip(measureText(ref, measure, pin) || '측정점', { permanent: true, direction: 'top', className: 'lbl-tip', offset: [0, -8] }).addTo(layers);
   }
 }
 
@@ -1227,6 +1251,7 @@ bindTap(document.getElementById('holeDoneBtn'), () => {
   if (holeIdx() < 17) goHole(1); else endRoundSheet();
 });
 document.getElementById('noGreenBar').addEventListener('click', () => { if (course()) enterSetup('c'); });
+document.getElementById('estPinBar').addEventListener('click', () => { if (course()) enterSetup('c'); });
 ['shotList', 'lastShot'].forEach(id => document.getElementById(id).addEventListener('click', () => { if (round() && course()) flowSheet(round(), course(), null, holeIdx()); }));
 // 타수 가운데: 아직 안 넣었으면 한 번에 「파」, 넣었으면 직접 입력 화면
 bindTap(document.getElementById('strokes'), () => {
@@ -1259,7 +1284,7 @@ function goHole(d, auto) {
   if (!auto && me) AH.pause = { p: me.slice(), t: Date.now() };   // 직접 옮겼으면 그 자리를 떠날 때까지 자동 넘김 멈춤
   rd.hole = (rd.hole + d + 18) % 18; measure = null;
   save(); render(); fitHole(); showBanner(); editBar();
-  if (!auto && !(holeDef().green && holeDef().green.c)) toast('이 홀의 그린 위치가 없습니다. ☰ → 그린 위치 설정', 2500);
+  if (!auto && !(holeDef().green && holeDef().green.c) && !pinPoint()) toast('이 홀의 그린 위치가 없습니다. ☰ → 그린 위치 설정', 2500);
   if (d > 0) showFlowCard(leaving);   // 앞으로 넘어갈 때 방금 끝낸 홀 요약 그림
   else { const fc = document.getElementById('flowCard'); if (fc) fc.style.display = 'none'; }
   if (lastHoleNote) {
@@ -2069,7 +2094,7 @@ function flowSheet(rd, c, hi, only) {   // 홀별 샷 흐름 모아 보기 (only
   const live = rd === round();
   const idx = only != null ? [only] : rd.holes.map((h, i) => i).filter(i => rd.holes[i].strokes || rd.holes[i].shots.length);
   const items = idx.map(i => {
-    const rec = rd.holes[i], hd = c.holes[i], svg = shotFlowSvg(rec, hd);
+    const rec = rd.holes[i], hd = holeView(c, i), svg = shotFlowSvg(rec, hd);
     const go = live ? `data-act="goto" data-id="${i}"` : rec.shots.length ? `data-act="histHole" data-id="${hi}" data-k="${i}"` : '';
     return `<div style="margin:8px 0;${go ? 'cursor:pointer' : ''}" ${go}><p style="margin:0 0 4px">${flowTitle(rec, hd, i)}</p>${svg ? `<div class="himg" data-i="${i}">${svg}</div>` : `<p class="muted" style="margin:0">📍 ${rec.shots.length === 1 ? '티샷 위치만 기록됨 — 공 있는 곳에서 「● 샷 위치 기록」을 누르면 궤적이 그려집니다' : rec.strokes || rec.putts ? '샷 위치 기록 없음 — 타수만 입력해서 사진이 없습니다' : '아직 이 홀 샷 기록이 없습니다 — 티에서 「⛳ 티샷 위치」부터'}${live && only != null ? ' · 지난 홀은 ◀' : ''}</p>`}</div>`;
   }).join('');
@@ -2102,7 +2127,7 @@ function flowAll(t) {   // 스코어카드 버튼(data-id=지난 라운드 번�
 let flowCardTimer = null;
 function showFlowCard(i) {
   const rd = round(), c = course(); if (!rd || !c) return;
-  const rec = rd.holes[i], hd = c.holes[i];
+  const rec = rd.holes[i], hd = holeView(c, i);
   if (!rec || !(rec.strokes || rec.shots.length >= 2)) return;
   let el = document.getElementById('flowCard');
   if (!el) {
@@ -2264,12 +2289,12 @@ async function upgradeHoleImgs(scope, rd, c) {
   const els = [...scope.querySelectorAll('.himg:not([data-done])')];
   for (const el of els) {
     el.dataset.done = '1';
-    const i = +el.dataset.i, url = await holeImageURL(rd.holes[i], c.holes[i], { i, course: c.name, date: rd.date });
+    const i = +el.dataset.i, url = await holeImageURL(rd.holes[i], holeView(c, i), { i, course: c.name, date: rd.date });
     if (url && el.isConnected) el.innerHTML = `<img src="${url}" alt="${i + 1}번홀 샷 사진" style="display:block;width:100%;border-radius:10px">`;
   }
 }
 async function saveHoleImg(rd, c, i) {   // 사진 저장·공유 (카톡 등)
-  const url = await holeImageURL(rd.holes[i], c.holes[i], { i, course: c.name, date: rd.date });
+  const url = await holeImageURL(rd.holes[i], holeView(c, i), { i, course: c.name, date: rd.date });
   if (!url) { toast('위성 사진을 만들 수 없습니다 (인터넷 연결·샷 기록 확인)', 3000); return; }
   const name = `${c.name}_${i + 1}번홀.jpg`.replace(/[\\/:*?"<>|\s]+/g, '_');
   try {
@@ -2375,7 +2400,21 @@ async function keepAwake() {
 }
 document.addEventListener('visibilitychange', keepAwake);
 
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+// 새 버전 자동 반영 (v58): 백그라운드에 오래 둔 앱이 예전 화면을 계속 쓰지 않게 — 앱으로 돌아올 때 새 버전 확인,
+// 새 버전이 받아지면 한 번 다시 불러옴(기록은 휴대폰에 저장돼 있어 그대로). 처음 설치 때는 다시 부르지 않음
+if ('serviceWorker' in navigator) {
+  const hadSw = !!navigator.serviceWorker.controller;
+  let swReg = null, swReloaded = false;
+  navigator.serviceWorker.register('sw.js').then(r => { swReg = r; }).catch(() => {});
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && swReg) swReg.update().catch(() => {}); });
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadSw || swReloaded) return;
+    swReloaded = true;
+    try { save(); sessionStorage.setItem('golfRfUpdated', '1'); } catch (e) { /* 무시 */ }
+    location.reload();
+  });
+  try { if (sessionStorage.getItem('golfRfUpdated')) { sessionStorage.removeItem('golfRfUpdated'); setTimeout(() => toast(`새 버전(${APP_VER})으로 바뀌었습니다`, 2500), 800); } } catch (e) { /* 무시 */ }
+}
 
 repairRound(); startGps(); keepAwake(); render(); fitHole();
 // 앱을 열거나(새로 실행) 백그라운드에서 다시 돌아왔을 때: 쉬고 있는 라운드(3시간 기록 없음)는
