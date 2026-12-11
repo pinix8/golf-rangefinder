@@ -253,7 +253,7 @@
 
 // ---------- 저장소 ----------
 const KEY = 'golfRangefinder.v1';
-const APP_VER = 'v60';   // sw.js CACHE 버전과 함께 올림 — 메뉴 하단에 표시(휴대폰에 새 버전이 받아졌는지 확인용)
+const APP_VER = 'v61';   // sw.js CACHE 버전과 함께 올림 — 메뉴 하단에 표시(휴대폰에 새 버전이 받아졌는지 확인용)
 const store = load();
 function load() {
   try {
@@ -636,10 +636,17 @@ function autoHoleCandidate() {
   if (g && dG <= rG + 15) return null;                       // 아직 지금 홀 그린 주변
   const teeR = AH_CFG.teeR + Math.min(meAccM || 0, 10);
   const dCurTee = cur.tee ? haversine(me, cur.tee) : Infinity;
-  for (let k = n + 1; k <= Math.min(n + 3, 17); k++) {
+  // v61 (2026-12-11 제보: 11번홀을 치는데 앱은 13번홀) — 지금 홀에 기록이 있으면 = 이 홀을 치는 중:
+  //   다음 1개 홀까지만, 티 도착은 이 홀을 끝냈거나(퍼트·타수) 그린에 갔다 온 뒤에만 (뒤 홀 티 옆을 지나가며 건너뛰던 문제)
+  //   「앱 이번 홀은 11번홀이야」로 고정한 홀은 끝낼 때까지 그린 도착·여러 홀 건너뛰기 안 함 (그린을 떠남은 그대로)
+  // 지금 홀이 비어 있으면(기록이 끊겨 앱이 뒤처짐) 예전처럼 1~3개 홀 앞까지 따라감
+  const cr = rd.holes[n], curActive = !!(cr && (cr.shots.length || cr.strokes || cr.putts));
+  const curDone = !!(cr && (cr.putts > 0 || (cr.manual && cr.strokes > 0))), locked = rd.holeLock === n;
+  const teeOk = !curActive || curDone || AH.visited[key];
+  for (let k = n + 1; k <= Math.min(curActive || locked ? n + 1 : n + 3, 17); k++) {
     const h = H[k];
-    if (h.tee) { const d = haversine(me, h.tee); if (d <= teeR && d + 15 < dCurTee && d + 10 < dG) return { k, why: 'tee' }; }
-    if (h.green && h.green.c && haversine(me, h.green.c) <= greenRadius(h.green) && meAccM <= 15) return { k, why: 'green' };
+    if (h.tee && teeOk) { const d = haversine(me, h.tee); if (d <= teeR && d + 15 < dCurTee && d + 10 < dG) return { k, why: 'tee' }; }
+    if (!locked && h.green && h.green.c && haversine(me, h.green.c) <= greenRadius(h.green) && meAccM <= 15) return { k, why: 'green' };
   }
   if (AH.visited[key] && dG > rG + AH_CFG.leaveR) return n < 17 ? { k: n + 1, why: 'leave' } : { k: -1, why: 'end' };
   return null;
@@ -663,7 +670,7 @@ function autoHoleCheck() {
   }
   const from = rd.hole, empty = [];
   for (let i = from; i < c.k; i++) if (!rd.holes[i].strokes) empty.push(i + 1);
-  goHole(c.k - from, true);
+  goHole(c.k - from, true, `자동 — ${c.why === 'leave' ? `${from + 1}번홀 그린을 떠남` : c.why === 'tee' ? `${c.k + 1}번 티 도착` : `${c.k + 1}번 그린 도착`}`);
   if (voiceSpeakOn() && !GolfVoice.isBusy()) GolfVoice.say(`${c.k + 1}번홀로 자동 이동` + (lastHoleNote ? `. ${lastHoleNote}` : ''));
   toast(`⛳ ${c.k + 1}번홀로 자동 이동 (${c.why === 'leave' ? `${from + 1}번홀 그린을 떠남` : c.why === 'tee' ? '티잉그라운드 도착' : '그린 도착'})`
     + (empty.length ? ` · ${empty.join('·')}번홀 타수 미입력 — 타수 숫자를 눌러 입력` : '') + ' · 잘못 넘어갔으면 ◀', 6000);
@@ -687,7 +694,8 @@ function shotsStrokes(shots) { if (!shots || !shots.length) return 0; const n = 
 const penaltyOf = shots => (shots || []).reduce((a, s) => a + (s.pen ? s.pen.add : 0) + repCount(s), 0);
 // 위치 이름(티·n샷·OB티…)과 그 위치로 들어온 구간 글자(거리 또는 「OB」)
 function shotLabel(shots, k, nums) { const s = shots[k]; return !k ? (s.est ? '티(추정)' : '티') : s.pen ? s.pen.label : `${(nums || shotNums(shots))[k]}샷`; }
-function legText(shots, k) { const s = shots[k]; return s.pen ? `${PEN_NAME[s.pen.kind]} +${s.pen.add}` : `${fmt(haversine(shots[k - 1].p, s.p))}${unitLbl()}${elevTag(shots[k - 1].p, s.p)}`; }
+// sd = 말로 사후 기록한 홀의 「말한 거리」(v61) — 그림 위치는 홀 선 위 어림이라 거리 글자는 말한 숫자로
+function legText(shots, k) { const s = shots[k]; return s.pen ? `${PEN_NAME[s.pen.kind]} +${s.pen.add}` : `${fmt(s.sd || haversine(shots[k - 1].p, s.p))}${unitLbl()}${elevTag(shots[k - 1].p, s.p)}`; }
 // 거리 옆 고저차 「 (+15m)」「 (−8m)」 — a에서 b로 갈 때 오르막 +, 내리막 − (높이 지도 있는 골프장만, 1m 미만은 생략) · 2026-11-30 사용자 요청: 모든 거리에
 // 지도 탭 측정점 글자: 「나→여기 150 (+8m)<br>여기→핀 120 (−3m)」 (v58: 고저차 추가)
 function measureText(ref, m, pin) {
@@ -1278,7 +1286,7 @@ function qsSet(k, v) {
 }
 bindTap(document.getElementById('holeDoneBtn'), () => {
   if (!round()) return;
-  if (holeIdx() < 17) goHole(1); else endRoundSheet();
+  if (holeIdx() < 17) goHole(1, false, '홀 끝 버튼'); else endRoundSheet();
 });
 document.getElementById('noGreenBar').addEventListener('click', () => { if (course()) enterSetup('c'); });
 document.getElementById('estPinBar').addEventListener('click', () => { if (course()) enterSetup('c'); });
@@ -1306,13 +1314,16 @@ function holeGapNote(from, to) {
   return [empty.length ? `${empty.join('·')}번홀 기록이 없습니다` : '', noPutt.length ? `${noPutt.join('·')}번홀 퍼트가 없습니다` : ''].filter(Boolean).join('. ');
 }
 const voiceSpeakOn = () => !!(window.GolfVoice && store.voiceOk && store.voiceSpeak !== false);
-function goHole(d, auto) {
+function goHole(d, auto, why) {
   const rd = round(); if (!rd) return;
   const leaving = rd.hole;
   lastHoleNote = d > 0 && leaving + d <= 17 ? holeGapNote(leaving, leaving + d) : '';
   AH.cand = null;
   if (!auto && me) AH.pause = { p: me.slice(), t: Date.now() };   // 직접 옮겼으면 그 자리를 떠날 때까지 자동 넘김 멈춤
   rd.hole = (rd.hole + d + 18) % 18; measure = null;
+  if (rd.holeLock != null && rd.holeLock !== rd.hole) delete rd.holeLock;   // 고정은 그 홀에 있는 동안만
+  // v61: 홀이 바뀐 이유를 📒 일지에 — 「왜 13번홀에 가 있지?」를 라운드 뒤 확인
+  if (rd.hole !== leaving && window.GolfVoice) GolfVoice.vlog('', `↔ ${leaving + 1}→${rd.hole + 1}번홀 이동 (${why || (auto ? '자동' : '버튼')})`);
   save(); render(); fitHole(); showBanner(); editBar();
   if (!auto && !(holeDef().green && holeDef().green.c) && !pinPoint()) toast('이 홀의 그린 위치가 없습니다. ☰ → 그린 위치 설정', 2500);
   if (d > 0) showFlowCard(leaving);   // 앞으로 넘어갈 때 방금 끝낸 홀 요약 그림
@@ -1330,14 +1341,16 @@ function swipeTip() {   // ◀▶ 버튼을 처음 쓸 때 한 번만: 쓸어 �
     toast('💡 아래 거리·타수 화면을 좌우로 쓸어도 홀이 넘어갑니다 (← 다음 홀 · → 이전 홀)', 4000);
   }, 2600);
 }
-document.getElementById('prevHole').addEventListener('click', () => { goHole(-1); swipeTip(); });
-document.getElementById('nextHole').addEventListener('click', () => { goHole(1); swipeTip(); });
+document.getElementById('prevHole').addEventListener('click', () => { goHole(-1, false, '◀ 버튼'); swipeTip(); });
+document.getElementById('nextHole').addEventListener('click', () => { goHole(1, false, '▶ 버튼'); swipeTip(); });
 // 좌우로 쓸어 홀 넘기기 — 아래 패널·위 헤더에서 (지도는 끌어서 이동하므로 제외, 핀 슬라이더·샷 목록에서 시작한 쓸기도 제외)
 // 손가락을 왼쪽으로 = 다음 홀, 오른쪽으로 = 이전 홀. 직접 이동이므로 GPS 자동 넘김은 잠시 멈춤
-let swipe = null;
+let swipe = null, shownAt = Date.now();
+// v61: 화면을 켜는 손동작·주머니에서 꺼내며 문지른 것이 쓸기로 잡혀 홀이 넘어가던 것 방지 — 화면 켠 뒤 1.5초는 쓸기 무시
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') shownAt = Date.now(); });
 function swipeStart(e) {
   const t = e.changedTouches && e.changedTouches[0];
-  swipe = t && !e.target.closest('input[type=range], .shots') ? { x: t.clientX, y: t.clientY, at: Date.now() } : null;
+  swipe = t && Date.now() - shownAt > 1500 && !e.target.closest('input[type=range], .shots') ? { x: t.clientX, y: t.clientY, at: Date.now() } : null;
 }
 function swipeEnd(e) {
   const t = e.changedTouches && e.changedTouches[0], s0 = swipe; swipe = null;
@@ -1345,7 +1358,8 @@ function swipeEnd(e) {
   const dx = t.clientX - s0.x, dy = t.clientY - s0.y;
   if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5 || Date.now() - s0.at > 800) return;
   store.swipeTip = 1;
-  goHole(dx < 0 ? 1 : -1);
+  if (round().holeLock === holeIdx()) { toast(`🔒 ${holeIdx() + 1}번홀 고정 중 — 쓸기로는 안 넘어갑니다 · ◀▶ 버튼 또는 「앱 다음 홀」`, 2500); return; }
+  goHole(dx < 0 ? 1 : -1, false, '쓸기');
   if (navigator.vibrate) navigator.vibrate(15);
   toast(`${dx < 0 ? '▶' : '◀'} ${holeIdx() + 1}번홀 · Par ${holeDef().par}`, 1200);
 }
@@ -1460,7 +1474,7 @@ box.addEventListener('click', e => {
   else if (a === 'qsP') qsSet('p', +id);
   else if (a === 'qsAuto') qsSet('auto');
   else if (a === 'qsClear') qsSet('clear');
-  else if (a === 'qsNext') { closeSheet(); if (holeIdx() < 17) goHole(1); else endRoundSheet(); }
+  else if (a === 'qsNext') { closeSheet(); if (holeIdx() < 17) goHole(1, false, '스코어 창 다음 홀'); else endRoundSheet(); }
   else if (a === 'qsHole') scoreSheet(qsHole + +id);
   else if (a === 'tapDebug') { closeSheet(); tapDebugToggle(); }
   else if (a === 'flowAll') flowAll(t);
@@ -1482,7 +1496,7 @@ box.addEventListener('click', e => {
   else if (a === 'locGo') locSearch(id);
   else if (a === 'locPick') { const r = locState.results[+t.dataset.k]; if (r) setCourseCenter(id, [+r.lat, +r.lon]); }
   else if (a === 'loc') locSheet(id, store.courses[id].name);
-  else if (a === 'goto') { closeSheet(); goHole(+id - holeIdx()); }
+  else if (a === 'goto') { closeSheet(); goHole(+id - holeIdx(), false, '홀 목록'); }
   else if (a === 'penObTee') withUndo(`${holeIdx() + 1}번홀 OB티 이동`, () => penMove('ob'));
   else if (a === 'penHzDrop') withUndo(`${holeIdx() + 1}번홀 해저드 드롭`, () => penMove('hz'));
   else if (a === 'penObRe') withUndo(`${holeIdx() + 1}번홀 OB 재타 기록`, () => penReplay('ob'));
@@ -2480,7 +2494,7 @@ document.addEventListener('visibilitychange', () => {
 </script>
 <script src="ojang.js?v=35"></script>
 <script src="updown.js?v=30"></script>
-<script src="voice.js?v=57"></script>
+<script src="voice.js?v=61"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="auth.js?v=22"></script>
 </body>

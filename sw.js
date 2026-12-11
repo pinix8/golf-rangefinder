@@ -1,7 +1,7 @@
 'use strict';
 
 // 앱 화면은 네트워크 우선(업데이트 반영), 끊기면 캐시로 동작. 위성지도 타일은 본 것만 캐시.
-const CACHE = 'golf-rf-v60';
+const CACHE = 'golf-rf-v61';
 const SHELL = [
   './', './index.html', './osm.js?v=21', './auth.js?v=22', './ojang.js?v=35', './updown.js?v=30', './voice.js?v=57', './elev.js?v=3', './elev/index.json', './yardage-osm.js?v=1', './manifest.json', './icon.svg',
   './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png',
